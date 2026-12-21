@@ -1,0 +1,126 @@
+//! What the simulation looks like. Reads simulation state, never changes it.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    light::GlobalAmbientLight,
+    math::Affine2,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+
+use crate::sim::{Body, Platform, Player, Position, PreviousPosition};
+
+pub struct ViewPlugin;
+
+impl Plugin for ViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ClearColor(Color::srgb(0.10, 0.12, 0.16)))
+            .insert_resource(GlobalAmbientLight {
+                brightness: 300.0,
+                ..default()
+            })
+            .add_observer(dress_player)
+            .add_systems(Startup, (spawn_light, spawn_platform))
+            .add_systems(Update, place_bodies);
+    }
+}
+
+fn spawn_light(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Sun"),
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(6.0, 12.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+fn spawn_platform(
+    mut commands: Commands,
+    platform: Res<Platform>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    const THICKNESS: f32 = 0.5;
+    /// Keeps the slab's top just below the tiled surface so they don't flicker.
+    const GAP: f32 = 0.01;
+    let size = platform.half_extents * 2.0;
+
+    commands.spawn((
+        Name::new("Platform"),
+        Mesh3d(meshes.add(Cuboid::new(size.x, THICKNESS, size.y))),
+        MeshMaterial3d(materials.add(Color::srgb(0.25, 0.27, 0.30))),
+        Transform::from_xyz(0.0, -THICKNESS / 2.0 - GAP, 0.0),
+    ));
+    commands.spawn((
+        Name::new("Platform surface"),
+        Mesh3d(meshes.add(Plane3d::new(Vec3::Y, platform.half_extents))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(checkerboard())),
+            // One texture repeat covers 2 x 2 tiles, making each tile 1 m wide.
+            uv_transform: Affine2::from_scale(platform.half_extents),
+            perceptual_roughness: 0.9,
+            ..default()
+        })),
+    ));
+}
+
+/// A repeating 2 x 2 checker, so movement is easy to see.
+fn checkerboard() -> Image {
+    const LIGHT: [u8; 4] = [128, 136, 128, 255];
+    const DARK: [u8; 4] = [104, 112, 106, 255];
+    let mut image = Image::new(
+        Extent3d {
+            width: 2,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        [LIGHT, DARK, DARK, LIGHT].concat(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::nearest()
+    });
+    image
+}
+
+/// Gives the player a visible capsule when the simulation spawns it.
+fn dress_player(
+    added: On<Add<Player>>,
+    bodies: Query<&Body>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let entity = added.event().entity;
+    let Ok(body) = bodies.get(entity) else {
+        return;
+    };
+    let capsule = Capsule3d::new(body.radius, body.height - 2.0 * body.radius);
+    commands
+        .entity(entity)
+        .insert((Transform::default(), Visibility::default()))
+        .with_child((
+            Mesh3d(meshes.add(capsule)),
+            MeshMaterial3d(materials.add(Color::srgb(0.85, 0.45, 0.20))),
+            // `Position` is at the feet; the mesh is centred on its middle.
+            Transform::from_xyz(0.0, body.height / 2.0, 0.0),
+        ));
+}
+
+fn place_bodies(
+    fixed: Res<Time<Fixed>>,
+    mut bodies: Query<(&Position, &PreviousPosition, &mut Transform)>,
+) {
+    let alpha = fixed.overstep_fraction();
+    for (position, previous, mut transform) in &mut bodies {
+        transform.translation = position.interpolated(*previous, alpha);
+    }
+}

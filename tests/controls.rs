@@ -1,0 +1,118 @@
+//! Key presses through to player and camera movement, without a window.
+
+use bevy::{
+    input::{
+        ButtonState, InputPlugin as DevicePlugin,
+        keyboard::{Key, KeyboardInput},
+    },
+    prelude::*,
+    state::app::StatesPlugin,
+    time::{TimePlugin, TimeUpdateStrategy},
+};
+use bevy_rpg::{
+    camera::{CameraMode, CameraPlugin},
+    input::InputPlugin,
+    player_control::PlayerControlPlugin,
+    sim::{Player, Position, SimPlugin},
+};
+
+fn game_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((TimePlugin, DevicePlugin, StatesPlugin))
+        .add_plugins((SimPlugin, InputPlugin, CameraPlugin, PlayerControlPlugin))
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    app.update();
+    app
+}
+
+fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+    app.world_mut().write_message(KeyboardInput {
+        key_code,
+        logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+        state,
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+}
+
+fn tap_tab(app: &mut App) {
+    key(app, KeyCode::Tab, ButtonState::Pressed);
+    app.update();
+    key(app, KeyCode::Tab, ButtonState::Released);
+    app.update();
+}
+
+fn run(app: &mut App, frames: u32) {
+    for _ in 0..frames {
+        app.update();
+    }
+}
+
+fn mode(app: &App) -> CameraMode {
+    *app.world().resource::<State<CameraMode>>().get()
+}
+
+fn player(app: &mut App) -> Vec3 {
+    let world = app.world_mut();
+    let mut players = world.query_filtered::<&Position, With<Player>>();
+    players.single(world).unwrap().0
+}
+
+fn camera(app: &mut App) -> Transform {
+    let world = app.world_mut();
+    let mut cameras = world.query_filtered::<&Transform, With<Camera3d>>();
+    *cameras.single(world).unwrap()
+}
+
+#[test]
+fn w_walks_away_from_the_tactical_camera_which_follows() {
+    let mut app = game_app();
+    let start = camera(&mut app);
+    let ahead = start.forward().xz().normalize();
+
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    run(&mut app, 60);
+
+    let walked = player(&mut app).xz();
+    assert!(walked.normalize().dot(ahead) > 0.999, "{walked}");
+    let followed = (camera(&mut app).translation - start.translation).xz();
+    assert!(followed.normalize().dot(ahead) > 0.999, "{followed}");
+}
+
+#[test]
+fn switching_to_free_stops_the_player_and_flies_the_camera() {
+    let mut app = game_app();
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    run(&mut app, 10);
+
+    let before = player(&mut app);
+    tap_tab(&mut app);
+    assert_eq!(mode(&app), CameraMode::Free);
+    let view = camera(&mut app);
+    run(&mut app, 30);
+
+    assert_eq!(player(&mut app), before, "player must stop at once");
+    let flown = camera(&mut app).translation - view.translation;
+    assert!(flown.length() > 1.0);
+    assert!(flown.normalize().dot(*view.forward()) > 0.999, "{flown}");
+}
+
+#[test]
+fn returning_to_tactical_restores_the_view() {
+    let mut app = game_app();
+    let before = camera(&mut app);
+
+    tap_tab(&mut app);
+    key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+    run(&mut app, 30);
+    key(&mut app, KeyCode::KeyD, ButtonState::Released);
+    run(&mut app, 1);
+    assert!(camera(&mut app).translation.distance(before.translation) > 1.0);
+
+    tap_tab(&mut app);
+    assert_eq!(mode(&app), CameraMode::Tactical);
+    let after = camera(&mut app);
+    assert!(after.translation.abs_diff_eq(before.translation, 1e-3));
+    assert!(after.rotation.angle_between(before.rotation) < 1e-3);
+}

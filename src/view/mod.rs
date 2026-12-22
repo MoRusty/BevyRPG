@@ -1,5 +1,7 @@
 //! What the simulation looks like. Reads simulation state, never changes it.
 
+mod character;
+
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -9,7 +11,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use crate::sim::{Body, Platform, Player, Position, PreviousPosition};
+use crate::sim::{Facing, Platform, Position, PreviousFacing, PreviousPosition, Shape, Solid};
 
 pub struct ViewPlugin;
 
@@ -20,7 +22,8 @@ impl Plugin for ViewPlugin {
                 brightness: 300.0,
                 ..default()
             })
-            .add_observer(dress_player)
+            .add_plugins(character::plugin)
+            .add_observer(draw_solid)
             .add_systems(Startup, (spawn_light, spawn_platform))
             .add_systems(Update, place_bodies);
     }
@@ -91,36 +94,59 @@ fn checkerboard() -> Image {
     image
 }
 
-/// Gives the player a visible capsule when the simulation spawns it.
-fn dress_player(
-    added: On<Add<Player>>,
-    bodies: Query<&Body>,
+fn place_bodies(
+    fixed: Res<Time<Fixed>>,
+    mut bodies: Query<(
+        &Position,
+        &PreviousPosition,
+        &Facing,
+        &PreviousFacing,
+        &mut Transform,
+    )>,
+) {
+    let alpha = fixed.overstep_fraction();
+    for (position, previous_position, facing, previous_facing, mut transform) in &mut bodies {
+        transform.translation = position.interpolated(*previous_position, alpha);
+        transform.rotation = facing.interpolated(*previous_facing, alpha);
+    }
+}
+
+fn draw_solid(
+    added: On<Add<Solid>>,
+    solids: Query<&Solid>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let entity = added.event().entity;
-    let Ok(body) = bodies.get(entity) else {
+    let Ok(solid) = solids.get(entity) else {
         return;
     };
-    let capsule = Capsule3d::new(body.radius, body.height - 2.0 * body.radius);
-    commands
-        .entity(entity)
-        .insert((Transform::default(), Visibility::default()))
-        .with_child((
-            Mesh3d(meshes.add(capsule)),
-            MeshMaterial3d(materials.add(Color::srgb(0.85, 0.45, 0.20))),
-            // `Position` is at the feet; the mesh is centred on its middle.
-            Transform::from_xyz(0.0, body.height / 2.0, 0.0),
-        ));
-}
-
-fn place_bodies(
-    fixed: Res<Time<Fixed>>,
-    mut bodies: Query<(&Position, &PreviousPosition, &mut Transform)>,
-) {
-    let alpha = fixed.overstep_fraction();
-    for (position, previous, mut transform) in &mut bodies {
-        transform.translation = position.interpolated(*previous, alpha);
-    }
+    let half = solid.size / 2.0;
+    let (mesh, color) = match solid.shape {
+        Shape::Block => (
+            meshes.add(Cuboid::from_size(solid.size)),
+            Color::srgb(0.42, 0.40, 0.38),
+        ),
+        Shape::Ramp => (
+            meshes.add(Extrusion::new(
+                Triangle2d::new(
+                    Vec2::new(-half.x, -half.y),
+                    Vec2::new(half.x, -half.y),
+                    Vec2::new(half.x, half.y),
+                ),
+                solid.size.z,
+            )),
+            Color::srgb(0.50, 0.44, 0.34),
+        ),
+    };
+    commands.entity(entity).insert((
+        Mesh3d(mesh),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: color,
+            perceptual_roughness: 0.9,
+            ..default()
+        })),
+        Transform::from_translation(solid.centre).with_rotation(solid.rotation()),
+    ));
 }

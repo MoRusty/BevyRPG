@@ -5,7 +5,7 @@ use bevy::{app::RunFixedMainLoopSystems, prelude::*};
 use crate::{
     camera::{CameraMode, TacticalRig},
     input::Actions,
-    sim::{MoveIntent, Player},
+    sim::{LookIntent, MoveIntent, Player, Position},
 };
 
 pub struct PlayerControlPlugin;
@@ -13,14 +13,32 @@ pub struct PlayerControlPlugin;
 impl Plugin for PlayerControlPlugin {
     fn build(&self, app: &mut App) {
         // Just ahead of the fixed ticks, so they act on this frame's input.
-        app.add_systems(
+        app.init_resource::<ControlSettings>().add_systems(
             RunFixedMainLoop,
-            steer_player.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            (steer_player, aim_look).in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         );
     }
 }
 
+#[derive(Resource, Clone, Debug)]
+pub struct ControlSettings {
+    /// Fraction of full speed while the walk key is held.
+    pub walk_speed: f32,
+    /// Metres around the player where the cursor is too close to aim with.
+    pub look_dead_zone: f32,
+}
+
+impl Default for ControlSettings {
+    fn default() -> Self {
+        Self {
+            walk_speed: 0.3,
+            look_dead_zone: 0.5,
+        }
+    }
+}
+
 fn steer_player(
+    settings: Res<ControlSettings>,
     actions: Res<Actions>,
     mode: Res<State<CameraMode>>,
     rig: Single<&TacticalRig>,
@@ -29,9 +47,46 @@ fn steer_player(
     // In the free camera the same keys fly the camera. The intent still has to
     // be written, or the player would keep walking after a switch.
     intent.0 = match mode.get() {
-        CameraMode::Tactical => camera_relative(actions.movement, rig.yaw),
+        CameraMode::Tactical => {
+            let pace = if actions.walk {
+                settings.walk_speed
+            } else {
+                1.0
+            };
+            camera_relative(actions.movement, rig.yaw) * pace
+        }
         CameraMode::Free => Vec2::ZERO,
     };
+}
+
+/// Looks at the spot on the ground under the cursor. The last direction is
+/// kept while the cursor is outside the window or on top of the player.
+fn aim_look(
+    settings: Res<ControlSettings>,
+    actions: Res<Actions>,
+    mode: Res<State<CameraMode>>,
+    camera: Single<(&Camera, &GlobalTransform), With<TacticalRig>>,
+    player: Single<(&Position, &mut LookIntent), With<Player>>,
+) {
+    let (position, mut look) = player.into_inner();
+    if *mode.get() == CameraMode::Free {
+        look.0 = None;
+        return;
+    }
+    let (camera, camera_transform) = *camera;
+    let Some(ray) = actions
+        .cursor
+        .and_then(|cursor| camera.viewport_to_world(camera_transform, cursor).ok())
+    else {
+        return;
+    };
+    let Some(distance) = ray.intersect_plane(position.0, InfinitePlane3d::new(Vec3::Y)) else {
+        return;
+    };
+    let offset = (ray.get_point(distance) - position.0).xz();
+    if offset.length() > settings.look_dead_zone {
+        look.0 = Some(offset.normalize());
+    }
 }
 
 /// Converts right/forward input to world X/Z for a camera turned by `yaw`.

@@ -14,7 +14,7 @@ One crate: a thin `main.rs` over a library. Each module exposes one plugin and k
 
 | Module | Owns | May depend on |
 |---|---|---|
-| `sim` | Game state and rules, in `FixedUpdate` | nothing else in the crate |
+| `sim` | Game state, rules and collision (Avian), in `FixedUpdate` | nothing else in the crate |
 | `input` | Raw devices -> named actions, in `PreUpdate` after `InputSystems` | nothing else in the crate |
 | `camera` | Camera modes and rigs | `input`, `sim` (read only) |
 | `player_control` | Actions + camera yaw -> `MoveIntent` | `input`, `camera`, `sim` |
@@ -23,7 +23,7 @@ One crate: a thin `main.rs` over a library. Each module exposes one plugin and k
 Rules:
 
 - `sim` never uses meshes, materials, cameras, windows or raw input. It must run under a headless `App`.
-- `sim` owns `Position`; `view` derives `Transform` from it. Never write gameplay state from `view`.
+- `sim` owns `Position` (the feet); Avian's `Position` is a collider's centre and stays inside `sim`. `view` derives `Transform` from it. Never write gameplay state from `view`.
 - Only `input` reads `ButtonInput`, mouse or gamepad state.
 - Outside code changes `sim` through intent components or messages, not by editing its state.
 - Frame input is not fixed-tick input: never read `just_pressed` or mouse deltas in `FixedUpdate`.

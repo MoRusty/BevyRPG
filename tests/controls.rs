@@ -7,20 +7,22 @@ use bevy::{
     },
     prelude::*,
     state::app::StatesPlugin,
-    time::{TimePlugin, TimeUpdateStrategy},
+    time::TimeUpdateStrategy,
 };
 use bevy_rpg::{
     camera::{CameraMode, CameraPlugin},
     input::InputPlugin,
     player_control::PlayerControlPlugin,
-    sim::{Player, Position, SimPlugin},
+    sim::{Level, Player, Position, SimPlugin},
 };
 
 fn game_app() -> App {
     let mut app = App::new();
-    app.add_plugins((TimePlugin, DevicePlugin, StatesPlugin))
+    app.add_plugins((MinimalPlugins, DevicePlugin, StatesPlugin))
         .add_plugins((SimPlugin, InputPlugin, CameraPlugin, PlayerControlPlugin))
+        .insert_resource(Level::empty())
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    app.finish();
     app.update();
     app
 }
@@ -81,7 +83,7 @@ fn w_walks_away_from_the_tactical_camera_which_follows() {
 }
 
 #[test]
-fn switching_to_free_stops_the_player_and_flies_the_camera() {
+fn switching_to_free_halts_the_player_and_flies_the_camera() {
     let mut app = game_app();
     key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
     run(&mut app, 10);
@@ -92,7 +94,10 @@ fn switching_to_free_stops_the_player_and_flies_the_camera() {
     let view = camera(&mut app);
     run(&mut app, 30);
 
-    assert_eq!(player(&mut app), before, "player must stop at once");
+    let halted = player(&mut app);
+    assert!(halted.distance(before) < 0.6, "player must slide to a halt");
+    run(&mut app, 10);
+    assert_eq!(player(&mut app), halted, "player must stay put");
     let flown = camera(&mut app).translation - view.translation;
     assert!(flown.length() > 1.0);
     assert!(flown.normalize().dot(*view.forward()) > 0.999, "{flown}");

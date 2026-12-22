@@ -42,6 +42,8 @@ pub struct Actions {
     /// Up is positive.
     pub vertical: f32,
     pub boost: bool,
+    /// Move slowly.
+    pub walk: bool,
     /// Counter-clockwise, seen from above, is positive.
     pub rotate: f32,
     /// Wheel notches this frame; zooming in is positive.
@@ -51,6 +53,8 @@ pub struct Actions {
     pub drag_rotate: bool,
     pub look: bool,
     pub toggle_camera: bool,
+    /// Where the mouse is in the window, in logical pixels.
+    pub cursor: Option<Vec2>,
 }
 
 #[derive(Resource, Clone, Debug)]
@@ -62,6 +66,7 @@ pub struct Bindings {
     pub up: KeyCode,
     pub down: KeyCode,
     pub boost: KeyCode,
+    pub walk: KeyCode,
     pub rotate_left: KeyCode,
     pub rotate_right: KeyCode,
     pub toggle_camera: KeyCode,
@@ -79,6 +84,7 @@ impl Default for Bindings {
             up: KeyCode::Space,
             down: KeyCode::ControlLeft,
             boost: KeyCode::ShiftLeft,
+            walk: KeyCode::ControlLeft,
             rotate_left: KeyCode::KeyQ,
             rotate_right: KeyCode::KeyE,
             toggle_camera: KeyCode::Tab,
@@ -130,11 +136,13 @@ fn read_devices(
         ),
         vertical: axis(bindings.down, bindings.up),
         boost: keys.pressed(bindings.boost),
+        walk: keys.pressed(bindings.walk),
         rotate: axis(bindings.rotate_left, bindings.rotate_right),
         zoom: mouse.notches(),
         pointer_delta: mouse.motion.delta,
         drag_rotate: mouse.buttons.pressed(bindings.drag_rotate),
         look: mouse.buttons.pressed(bindings.look),
         toggle_camera: keys.just_pressed(bindings.toggle_camera),
+        cursor: window.single().ok().and_then(Window::cursor_position),
     };
 }

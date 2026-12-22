@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::Platform;
+use super::{Facing, Footwork, PreviousFacing, PreviousTwist, Twist};
 
 /// Where the character's feet are. This is the authoritative position.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
@@ -23,6 +23,10 @@ pub struct PreviousPosition(pub Vec3);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveIntent(pub Vec2);
 
+/// Actual movement on the ground, as world X and Z in metres per second.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Velocity(pub Vec2);
+
 /// Top speed in metres per second.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct MoveSpeed(pub f32);
@@ -30,6 +34,27 @@ pub struct MoveSpeed(pub f32);
 impl Default for MoveSpeed {
     fn default() -> Self {
         Self(5.0)
+    }
+}
+
+/// How heavy the character feels to move.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Handling {
+    /// Metres per second gained each second.
+    pub acceleration: f32,
+    /// Metres per second lost each second when stopping or reversing.
+    pub braking: f32,
+    /// Fraction of top speed when walking backwards.
+    pub backward_speed: f32,
+}
+
+impl Default for Handling {
+    fn default() -> Self {
+        Self {
+            acceleration: 25.0,
+            braking: 35.0,
+            backward_speed: 0.6,
+        }
     }
 }
 
@@ -41,6 +66,13 @@ pub struct Body {
     pub height: f32,
 }
 
+impl Body {
+    /// The middle of a body whose feet are at `position`.
+    pub fn centre(&self, position: Position) -> Vec3 {
+        position.0 + Vec3::Y * self.height / 2.0
+    }
+}
+
 impl Default for Body {
     fn default() -> Self {
         Self {
@@ -50,23 +82,41 @@ impl Default for Body {
     }
 }
 
-pub(super) fn remember_position(mut bodies: Query<(&Position, &mut PreviousPosition)>) {
-    for (position, mut previous) in &mut bodies {
-        previous.0 = position.0;
+pub(super) fn remember_pose(
+    mut bodies: Query<(
+        &Position,
+        &Facing,
+        &Twist,
+        &mut PreviousPosition,
+        &mut PreviousFacing,
+        &mut PreviousTwist,
+    )>,
+) {
+    for (position, facing, twist, mut previous_position, mut previous_facing, mut previous_twist) in
+        &mut bodies
+    {
+        previous_position.0 = position.0;
+        previous_facing.0 = facing.0;
+        previous_twist.0 = twist.0;
     }
 }
 
-pub(super) fn apply_movement(
+pub(super) fn accelerate(
     time: Res<Time>,
-    platform: Res<Platform>,
-    mut movers: Query<(&mut Position, &MoveIntent, &MoveSpeed, &Body)>,
+    mut movers: Query<(&mut Velocity, &MoveIntent, &MoveSpeed, &Handling, &Footwork)>,
 ) {
-    for (mut position, intent, speed, body) in &mut movers {
-        let step = intent.0.clamp_length_max(1.0) * speed.0 * time.delta_secs();
-        // Keep the whole capsule on the platform, not just its centre.
-        let limit = (platform.half_extents - body.radius).max(Vec2::ZERO);
-        let ground = (position.0.xz() + step).clamp(-limit, limit);
-        position.0.x = ground.x;
-        position.0.z = ground.y;
+    for (mut velocity, intent, speed, handling, footwork) in &mut movers {
+        let top_speed = match footwork {
+            Footwork::Backward => speed.0 * handling.backward_speed,
+            _ => speed.0,
+        };
+        let wanted = intent.0.clamp_length_max(1.0) * top_speed;
+        let slowing = wanted == Vec2::ZERO || wanted.dot(velocity.0) < 0.0;
+        let rate = if slowing {
+            handling.braking
+        } else {
+            handling.acceleration
+        };
+        velocity.0 = velocity.0.move_towards(wanted, rate * time.delta_secs());
     }
 }

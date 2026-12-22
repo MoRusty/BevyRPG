@@ -1,0 +1,185 @@
+//! Moves characters through the solid world. Avian answers what a body would
+//! hit; how that affects the character is decided here.
+
+use avian3d::prelude::{
+    Collider, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
+    SpatialQueryFilter,
+};
+use bevy::prelude::*;
+
+use super::{Body, Character, Platform, Position, Velocity};
+
+/// The gap kept between a body and whatever it touches, in metres.
+const SKIN: f32 = 0.01;
+
+#[derive(Resource, Clone, Debug)]
+pub struct GroundRules {
+    /// Metres per second gained each second while falling.
+    pub gravity: f32,
+    /// Steepest slope that can be walked on, in radians.
+    pub max_slope: f32,
+    /// Drops up to this many metres are stepped down instead of fallen.
+    pub step_down: f32,
+}
+
+impl Default for GroundRules {
+    fn default() -> Self {
+        Self {
+            gravity: 20.0,
+            max_slope: 45_f32.to_radians(),
+            step_down: 0.3,
+        }
+    }
+}
+
+/// What a character is standing on.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub enum Footing {
+    /// On walkable ground with this upward normal.
+    Ground(Vec3),
+    /// In the air or on a slope too steep to stand on, going down at `speed`
+    /// metres per second.
+    Falling { speed: f32 },
+    /// Not checked yet.
+    #[default]
+    Unknown,
+}
+
+/// Gives each new character a solid body.
+pub(super) fn embody(
+    added: On<Add<Character>>,
+    bodies: Query<(&Body, &Position)>,
+    mut commands: Commands,
+) {
+    let entity = added.event().entity;
+    let Ok((body, position)) = bodies.get(entity) else {
+        return;
+    };
+    commands.entity(entity).insert((
+        RigidBody::Kinematic,
+        // Thinner by the skin, so that feet rest exactly on the ground.
+        Collider::capsule(body.radius - SKIN, body.height - 2.0 * body.radius),
+        avian3d::prelude::Position(body.centre(*position)),
+    ));
+}
+
+pub(super) fn move_bodies(
+    time: Res<Time>,
+    platform: Res<Platform>,
+    rules: Res<GroundRules>,
+    world: MoveAndSlide,
+    mut movers: Query<(
+        Entity,
+        &mut Position,
+        &mut Velocity,
+        &mut Footing,
+        &Body,
+        &Collider,
+    )>,
+) {
+    let dt = time.delta_secs();
+    let least_upright = rules.max_slope.cos();
+    let config = MoveAndSlideConfig {
+        skin_width: SKIN,
+        ..default()
+    };
+
+    for (entity, mut position, mut velocity, mut footing, body, collider) in &mut movers {
+        let ground = match *footing {
+            Footing::Ground(normal) => Some(normal),
+            _ => None,
+        };
+        // Standing still costs nothing and can't be nudged about.
+        if ground.is_some() && velocity.0 == Vec2::ZERO {
+            continue;
+        }
+
+        let motion = match (ground, *footing) {
+            (Some(normal), _) => along_ground(velocity.0, normal),
+            (None, Footing::Falling { speed }) => {
+                Vec3::new(velocity.0.x, -speed - rules.gravity * dt, velocity.0.y)
+            }
+            (None, _) => Vec3::new(velocity.0.x, 0.0, velocity.0.y),
+        };
+
+        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+        let mut blocked = false;
+        let moved = world.move_and_slide(
+            collider,
+            body.centre(*position),
+            Quat::IDENTITY,
+            motion,
+            time.delta(),
+            &config,
+            &filter,
+            |hit| {
+                if hit.normal.y < least_upright {
+                    blocked = true;
+                    // Treat steep slopes as walls, or walking would climb them.
+                    let flat = Vec3::new(hit.normal.x, 0.0, hit.normal.z);
+                    if ground.is_some()
+                        && hit.normal.y > 0.0
+                        && let Ok(wall) = Dir3::new(flat)
+                    {
+                        *hit.normal = wall;
+                    }
+                }
+                MoveAndSlideHitResponse::Accept
+            },
+        );
+        if blocked {
+            let speed = velocity.0.length();
+            velocity.0 = moved.projected_velocity.xz().clamp_length_max(speed);
+        }
+        position.0 = moved.position - body.centre(Position::default());
+
+        // Keep the whole body on the platform, not just its centre. Lose the
+        // speed that pushed into an edge; keep sliding along it.
+        let limit = (platform.half_extents - body.radius).max(Vec2::ZERO);
+        let wanted = position.0.xz();
+        let inside = wanted.clamp(-limit, limit);
+        velocity.0 = Vec2::select(inside.cmpeq(wanted), velocity.0, Vec2::ZERO);
+        position.0.x = inside.x;
+        position.0.z = inside.y;
+
+        // Follow the ground down slopes, but don't pull a falling body to it.
+        let reach = if ground.is_some() {
+            rules.step_down
+        } else {
+            SKIN
+        };
+        let below = world.cast_move(
+            collider,
+            body.centre(*position),
+            Quat::IDENTITY,
+            Vec3::NEG_Y * reach,
+            SKIN,
+            &filter,
+        );
+        *footing = match below {
+            Some(hit) if hit.normal1.y >= least_upright => {
+                position.0.y -= hit.distance;
+                Footing::Ground(hit.normal1)
+            }
+            _ if ground.is_some() => Footing::Falling { speed: 0.0 },
+            _ => Footing::Falling {
+                speed: (-moved.projected_velocity.y).max(0.0),
+            },
+        };
+    }
+}
+
+/// Moves each character's solid body to where the character now is.
+pub(super) fn place_colliders(
+    mut bodies: Query<(&Position, &Body, &mut avian3d::prelude::Position), Changed<Position>>,
+) {
+    for (position, body, mut collider) in &mut bodies {
+        collider.0 = body.centre(*position);
+    }
+}
+
+/// Tilts ground movement to follow a slope at the same speed.
+fn along_ground(velocity: Vec2, normal: Vec3) -> Vec3 {
+    let rise = -(velocity.x * normal.x + velocity.y * normal.z) / normal.y;
+    Vec3::new(velocity.x, rise, velocity.y).normalize_or_zero() * velocity.length()
+}

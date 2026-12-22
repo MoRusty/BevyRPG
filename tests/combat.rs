@@ -2,9 +2,9 @@
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use bevy_rpg::sim::{
-    Action, ActionIntent, Bystander, DuckIntent, Facing, Footing, Health, Hit, HitPause, Joint,
-    Level, LookIntent, Move, MoveIntent, Parried, Part, Player, Pose, Position, Revives, SIM_HZ,
-    SimPlugin, Solid, Sparring, Stagger, Stamina, Tempo, Weapon,
+    Action, ActionIntent, Bystander, DuckIntent, Facing, Flying, Footing, Health, Hit, HitPause,
+    Joint, Level, LookIntent, Move, MoveIntent, Parried, Part, Player, Pose, Position, Revives,
+    SIM_HZ, SimPlugin, Solid, Sparring, Stagger, Stamina, Tempo, Weapon,
 };
 
 #[derive(Resource, Default)]
@@ -611,4 +611,72 @@ fn someone_knocked_down_can_roll_clear_and_is_not_held_down() {
     seconds(&mut app, 1.4);
     assert_eq!(hits(&app).len(), 1);
     assert_eq!(get::<Action, Bystander>(&mut app), Action::Free);
+}
+
+#[test]
+fn a_stab_dash_covers_ground_and_hits_at_the_end_of_it() {
+    // Out of reach of an ordinary swing.
+    let far = Vec3::NEG_Z * 4.2;
+    assert_eq!(blows_taken(Weapon::RISING, 4.2, |_| ()), 0);
+    let mut app = arena(&[far], vec![]);
+    swing(&mut app, Weapon::STAB);
+    assert_eq!(hits(&app).len(), 1);
+
+    let mut app = arena(&[], vec![]);
+    swing(&mut app, Weapon::STAB);
+    let end = get::<Position, Player>(&mut app).0;
+    assert!((2.8..3.8).contains(&-end.z), "{end}");
+}
+
+#[test]
+fn a_stab_is_dodged_by_stepping_aside() {
+    let aside = |app: &mut App| {
+        set::<_, Bystander>(app, MoveIntent(Vec2::X));
+    };
+    assert_eq!(blows_taken(Weapon::STAB, 3.6, aside), 0);
+}
+
+#[test]
+fn a_leap_clears_a_low_cut_and_comes_down_heavily() {
+    let mut app = arena(&[Vec3::NEG_Z * 4.0], vec![]);
+    attack(&mut app, Weapon::LEAP);
+    let mut highest = 0.0_f32;
+    for _ in 0..120 {
+        app.update();
+        let pose = get::<Pose, Player>(&mut app);
+        let feet = pose.at(Joint::ToeL, 1.0).y.min(pose.at(Joint::ToeR, 1.0).y);
+        highest = highest.max(feet);
+    }
+    assert!(highest > 0.5, "{highest}");
+    assert_eq!(hits(&app).len(), 1);
+    assert_eq!(hits(&app)[0].weight, 1.0);
+}
+
+#[test]
+fn a_sword_wave_flies_until_it_meets_a_wall() {
+    let far = Vec3::NEG_Z * 7.0;
+    let mut app = arena(&[far], vec![]);
+    swing(&mut app, Weapon::WAVE);
+    assert_eq!(hits(&app).len(), 1);
+
+    let wall = Solid::block(Vec2::new(0.0, -4.0), Vec3::new(4.0, 2.8, 0.2));
+    let mut app = arena(&[far], vec![wall]);
+    swing(&mut app, Weapon::WAVE);
+    assert_eq!(hits(&app).len(), 0);
+
+    // It ends somewhere.
+    let mut app = arena(&[Vec3::NEG_Z * 12.0], vec![]);
+    swing(&mut app, Weapon::WAVE);
+    assert_eq!(hits(&app).len(), 0);
+    let world = app.world_mut();
+    assert_eq!(world.query::<&Flying>().iter(world).count(), 0);
+}
+
+#[test]
+fn a_sword_wave_misses_whoever_steps_aside() {
+    let aside = |app: &mut App| {
+        set::<_, Bystander>(app, MoveIntent(Vec2::X));
+    };
+    assert_eq!(blows_taken(Weapon::WAVE, 7.0, |_| ()), 1);
+    assert_eq!(blows_taken(Weapon::WAVE, 7.0, aside), 0);
 }

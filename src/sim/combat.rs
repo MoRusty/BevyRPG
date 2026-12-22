@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use super::{
     Body, Character, Crouch, Facing, Footing, LookIntent, MoveIntent, Position, PreviousFacing,
     PreviousPosition, Recoil, Species, Weapon,
+    collision::Layer,
     contact::{self, Part},
     motion::{self, Pose},
     poses::{Joint, Library},
@@ -27,6 +28,11 @@ impl Default for Health {
         }
     }
 }
+
+/// How far someone has cultivated: 0 while still gathering qi, 1 once they
+/// have a foundation, and so on.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Realm(pub u8);
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Stamina {
@@ -233,6 +239,10 @@ pub struct CombatRules {
     pub jump_stamina: f32,
     /// Seconds before a corpse stops being in the way.
     pub corpse_solid: f32,
+    /// What is left of a blow's damage, and of its weight, for each realm that
+    /// the victim is above whoever struck it.
+    pub realm_damage: f32,
+    pub realm_weight: f32,
 }
 
 impl Default for CombatRules {
@@ -249,6 +259,8 @@ impl Default for CombatRules {
             jump_speed: 5.8,
             jump_stamina: 10.0,
             corpse_solid: 0.6,
+            realm_damage: 0.12,
+            realm_weight: 0.6,
         }
     }
 }
@@ -509,7 +521,7 @@ pub(super) fn advance(
 }
 
 type Combatant = (
-    (Entity, &'static Species),
+    (Entity, &'static Species, &'static Realm),
     &'static Position,
     &'static PreviousPosition,
     &'static Facing,
@@ -523,32 +535,35 @@ type Combatant = (
     &'static mut Recoil,
 );
 
-/// A blade reaching a body.
-struct Blow {
-    hit: Hit,
-    cut: usize,
-    push: Vec2,
-    heavy: bool,
-    parried: bool,
+/// Something dangerous reaching a body.
+pub(super) struct Blow {
+    pub hit: Hit,
+    /// Which cut of the attacker's swing it was, unless it was thrown.
+    pub cut: Option<usize>,
+    pub push: Vec2,
+    pub heavy: bool,
+    pub parried: bool,
 }
+
+/// Everything that reached someone this tick.
+#[derive(Resource, Default)]
+pub(super) struct Blows(pub Vec<Blow>);
 
 /// Follows each blade through this tick and finds whom it touches first.
 pub(super) fn strike(
-    rules: Res<CombatRules>,
     library: Res<Library>,
     space: SpatialQuery,
-    mut combatants: Query<Combatant>,
-    mut hits: MessageWriter<Hit>,
-    mut parries: MessageWriter<Parried>,
+    combatants: Query<Combatant>,
+    mut blows: ResMut<Blows>,
 ) {
     /// Looks this many times along the blade's path each tick.
     const LOOKS: usize = 12;
     /// Nobody further away than this can be reached, in metres.
-    const FAR: f32 = 4.0;
-    let mut blows = Vec::new();
+    const FAR: f32 = 8.0;
+    let solid = SpatialQueryFilter::from_mask(Layer::Solid);
 
     for (
-        (attacker, species),
+        (attacker, species, _),
         position,
         previous,
         facing,
@@ -593,15 +608,10 @@ pub(super) fn strike(
             };
             let yaw = previous_facing.0 + facing.turned_since(*previous_facing) * part;
             let feet = previous.0.lerp(position.0, part);
-            let blade_at = |moment| {
-                let joints = motion::placed(moves.joints(attack.clip, moment), feet, yaw);
-                (joints[Joint::Hilt as usize], joints[Joint::Tip as usize])
-            };
-            let blade = blade_at(moment);
-            let earlier = blade_at(moment - 0.01);
-            let direction = (blade.0 + blade.1 - earlier.0 - earlier.1).normalize_or_zero();
+            let joints_at = |moment| motion::placed(moves.joints(attack.clip, moment), feet, yaw);
+            let (now, earlier) = (joints_at(moment), joints_at(moment - 0.01));
 
-            for ((target, victim), there, _, target_facing, _, pose, guard, target_action, ..) in
+            for ((target, victim, _), there, _, target_facing, _, pose, guard, target_action, ..) in
                 &combatants
             {
                 if target == attacker
@@ -620,62 +630,76 @@ pub(super) fn strike(
                     }
                     _ => false,
                 };
-                let met = guarding
-                    .then(|| contact::blades_meet(blade, weapon.girth, pose, part))
-                    .flatten();
                 let limbs = victim.anatomy().limbs;
-                let touched = contact::touch(blade, weapon.girth, limbs, pose, part);
-                let (body_part, point) = match (met, touched) {
-                    (Some(point), _) => (Part::Arm, point),
-                    (None, Some(contact)) => (contact.part, contact.point),
-                    (None, None) => continue,
+                let reaching = attack.edges.iter().find_map(|&(from, to, girth)| {
+                    let edge = (now[from as usize], now[to as usize]);
+                    let met = guarding
+                        .then(|| contact::blades_meet(edge, girth, pose, part))
+                        .flatten()
+                        .map(|point| (Part::Arm, point));
+                    let (body_part, point) = met.or_else(|| {
+                        contact::touch(edge, girth, limbs, pose, part)
+                            .map(|contact| (contact.part, contact.point))
+                    })?;
+                    let was = (earlier[from as usize], earlier[to as usize]);
+                    let direction = (edge.0 + edge.1 - was.0 - was.1).normalize_or_zero();
+                    Some((body_part, point, direction))
+                });
+                let Some((body_part, point, direction)) = reaching else {
+                    continue;
                 };
                 // Walls stop blades; other people don't.
                 let chest = own.at(Joint::Chest, part);
                 let walled = Dir3::new_and_length(point - chest).is_ok_and(|(way, length)| {
-                    space
-                        .cast_ray_predicate(
-                            chest,
-                            way,
-                            length,
-                            true,
-                            &SpatialQueryFilter::default(),
-                            &|entity| !combatants.contains(entity),
-                        )
-                        .is_some()
+                    space.cast_ray(chest, way, length, true, &solid).is_some()
                 });
                 if walled {
                     continue;
                 }
                 reached.push((index, target));
-                blows.push(Blow {
+                blows.0.push(Blow {
                     hit: Hit {
                         attacker,
                         target,
-                        damage: cut.damage,
+                        damage: cut.force.damage,
                         part: body_part,
                         point,
                         direction,
-                        weight: cut.weight,
+                        weight: cut.force.weight,
                     },
-                    cut: index,
-                    push: away * cut.push,
-                    heavy: cut.heavy,
+                    cut: Some(index),
+                    push: away * cut.force.push,
+                    heavy: cut.force.heavy,
                     parried: guarding,
                 });
             }
         }
     }
+}
 
+/// Settles what each blow does to both sides.
+pub(super) fn land(
+    rules: Res<CombatRules>,
+    mut blows: ResMut<Blows>,
+    mut combatants: Query<Combatant>,
+    mut hits: MessageWriter<Hit>,
+    mut parries: MessageWriter<Parried>,
+) {
     for Blow {
         mut hit,
         cut,
         push,
         heavy,
         parried,
-    } in blows
+    } in blows.0.drain(..)
     {
         let elapsed = 0.0;
+        let realm = |who| combatants.get(who).map_or(0, |((.., realm), ..)| realm.0);
+        let above = i32::from(realm(hit.target)) - i32::from(realm(hit.attacker));
+        if above > 0 {
+            hit.damage *= rules.realm_damage.powi(above);
+            hit.weight *= rules.realm_weight.powi(above);
+        }
         if !parried
             && combatants
                 .get(hit.target)
@@ -687,8 +711,10 @@ pub(super) fn strike(
         // Thrown over the way the blade went, and away from who swung it.
         let throw =
             (hit.direction.xz() + push.normalize_or_zero()).normalize_or_zero() * rules.recoil;
-        if let Ok(((_, species), .., mut action, _, mut pause, _, mut recoil)) =
-            combatants.get_mut(hit.attacker)
+        // Whoever threw something doesn't feel it land.
+        if let Some(cut) = cut
+            && let Ok(((_, species, _), .., mut action, _, mut pause, _, mut recoil)) =
+                combatants.get_mut(hit.attacker)
         {
             pause.hold(freeze);
             if parried {
@@ -705,7 +731,7 @@ pub(super) fn strike(
             }
         }
         let Ok((
-            (_, species),
+            (_, species, _),
             ..,
             weapon,
             mut action,
@@ -778,6 +804,7 @@ pub(super) fn settle_corpses(
 type Fallen = (
     Entity,
     &'static Revives,
+    &'static Species,
     &'static Body,
     &'static mut Action,
     &'static mut Health,
@@ -787,8 +814,17 @@ type Fallen = (
 );
 
 pub(super) fn revive(mut fallen: Query<Fallen, With<Character>>, mut commands: Commands) {
-    for (entity, revives, body, mut action, mut health, mut position, mut previous, facing) in
-        &mut fallen
+    for (
+        entity,
+        revives,
+        species,
+        body,
+        mut action,
+        mut health,
+        mut position,
+        mut previous,
+        facing,
+    ) in &mut fallen
     {
         if !matches!(*action, Action::Dead { elapsed, .. } if elapsed > revives.after) {
             continue;
@@ -798,7 +834,7 @@ pub(super) fn revive(mut fallen: Query<Fallen, With<Character>>, mut commands: C
         position.0 = revives.home;
         previous.0 = revives.home;
         commands.entity(entity).insert((
-            super::collision::solid_body(body, *position, *facing),
+            super::collision::solid_body(*species, body, *position, *facing),
             Footing::Unknown,
         ));
     }

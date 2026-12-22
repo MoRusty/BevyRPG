@@ -167,11 +167,52 @@ fn a_bystander_watches_only_when_you_are_near() {
     assert!(get::<Twist, Bystander>(&mut app).0.abs() < 1e-2);
 }
 
-/// Wanders the practice course and checks that nothing is ever walked into.
+/// A bit of everything.
+fn course() -> Level {
+    Level {
+        solids: vec![
+            // A raised level with a gentle ramp up to it.
+            Solid::block(Vec2::new(-7.0, -6.0), Vec3::new(6.0, 1.5, 5.0)),
+            Solid::ramp(Vec2::new(-2.0, -6.0), Vec3::new(4.0, 1.5, 2.5), PI),
+            // A slope too steep to climb.
+            Solid::ramp(Vec2::new(5.0, -7.0), Vec3::new(1.2, 1.8, 3.0), 0.0),
+            // A pillar, and two walls meeting in a corner.
+            Solid::block(Vec2::new(3.0, -2.0), Vec3::new(0.8, 2.6, 0.8)),
+            Solid::block(Vec2::new(5.0, 4.0), Vec3::new(6.0, 2.2, 0.4)),
+            Solid::block(Vec2::new(7.8, 1.8), Vec3::new(0.4, 2.2, 4.0)),
+        ],
+        bystanders: vec![Vec3::new(2.0, 0.0, 7.0)],
+        ..Level::empty()
+    }
+}
+
+/// Leaves the village by the gate and comes up against its walls.
+#[test]
+fn the_only_way_out_of_the_village_is_the_gate() {
+    let level = || Level {
+        lairs: vec![],
+        partners: vec![],
+        ..Level::default()
+    };
+    let start = level().start;
+    let out = walk(&mut app_with(level()), Vec2::NEG_Y, 420);
+    assert!(out.z < 30.0, "stuck at {out}");
+
+    let haven = level().haven.unwrap();
+    for (way, to) in [(Vec2::X, 0.0), (Vec2::NEG_X, 0.0), (Vec2::NEG_Y, 6.0)] {
+        let mut app = app_with(level());
+        // Clear of the houses first.
+        walk(&mut app, Vec2::X, (to * 13.0) as u32);
+        let end = walk(&mut app, way, 900);
+        assert!(haven.contains(end.xz()), "left {start} for {end}");
+    }
+}
+
+/// Wanders the course and checks that nothing is ever walked into.
 #[test]
 fn wandering_never_ends_up_inside_anything() {
-    let mut app = app_with(Level::default());
-    let level = Level::default();
+    let mut app = app_with(course());
+    let level = course();
     let mut angle = 0.0_f32;
     for step in 0..6000_u32 {
         if step.is_multiple_of(45) {

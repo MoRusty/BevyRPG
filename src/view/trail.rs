@@ -10,7 +10,7 @@ use bevy::{
 };
 use std::f32::consts::PI;
 
-use crate::sim::{Action, Cut, HitPause, Joint, Library, Species, Weapon};
+use crate::sim::{Action, Cut, HitPause, Library, Species, Weapon};
 
 /// Places along the streak.
 const STEPS: usize = 20;
@@ -25,6 +25,8 @@ pub(super) fn plugin(app: &mut App) {
 #[derive(Component)]
 struct Trail {
     owner: Entity,
+    /// Which edge of the attack it follows.
+    edge: usize,
 }
 
 #[derive(Resource)]
@@ -42,12 +44,16 @@ fn prepare(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial
 }
 
 fn attach(
-    armed: Query<Entity, Added<Weapon>>,
+    armed: Query<(Entity, &Weapon), Added<Weapon>>,
     material: Res<TrailMaterial>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    for owner in &armed {
+    let edges = armed.iter().flat_map(|(owner, weapon)| {
+        let most = weapon.attacks.iter().map(|attack| attack.edges.len()).max();
+        (0..most.unwrap_or_default()).map(move |edge| Trail { owner, edge })
+    });
+    for trail in edges {
         let sides = (0..STEPS as u32 - 1).flat_map(|step| {
             let from = step * 2;
             [from, from + 1, from + 2, from + 2, from + 1, from + 3]
@@ -62,7 +68,7 @@ fn attach(
         .with_inserted_indices(Indices::U32(sides.collect()));
         commands.spawn((
             Name::new("Blade trail"),
-            Trail { owner },
+            trail,
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material.0.clone()),
             Visibility::Hidden,
@@ -114,9 +120,10 @@ fn draw(
                         .cuts
                         .iter()
                         .find(|cut| (cut.from..cut.to + LENGTH).contains(&now))?;
-                    Some((*species, attack.clip, cut, now, body))
+                    let &(from, to, _) = attack.edges.get(trail.edge)?;
+                    Some((*species, attack.clip, (from, to), cut, now, body))
                 });
-        let Some((species, clip, cut, now, body)) = streak else {
+        let Some((species, clip, (from, to), cut, now, body)) = streak else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
@@ -134,6 +141,9 @@ fn draw(
             Species::Human => (0.35, [0.95, 0.98, 1.0]),
             Species::Wolf => (0.0, [0.35, 0.75, 1.0]),
             Species::Bull => (0.0, [1.0, 0.25, 0.12]),
+            Species::Bat => (0.0, [0.75, 0.40, 1.0]),
+            Species::Spider => (0.0, [0.45, 1.0, 0.25]),
+            Species::Dragon => (0.0, [1.0, 0.72, 0.25]),
         };
         // A blade is brightest at its tip, which moves fastest.
         let faint = if species == Species::Human { 0.0 } else { 1.0 };
@@ -143,7 +153,7 @@ fn draw(
             let age = step as f32 / (STEPS - 1) as f32;
             let at = (now - age * LENGTH).clamp(cut.from - 0.01, cut.to);
             let joints = moves.joints(clip, at);
-            let (hilt, tip) = (joints[Joint::Hilt as usize], joints[Joint::Tip as usize]);
+            let (hilt, tip) = (joints[from as usize], joints[to as usize]);
             let alpha = strength(cut) * (1.0 - age).powi(2);
             // What came before was left behind by however far the body went.
             let behind = Vec3::Z * (moves.travel(clip, now) - moves.travel(clip, at));
@@ -157,5 +167,5 @@ fn draw(
 }
 
 fn strength(cut: &Cut) -> f32 {
-    0.55 + 0.35 * cut.weight
+    0.55 + 0.35 * cut.force.weight
 }

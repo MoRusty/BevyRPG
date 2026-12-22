@@ -371,7 +371,13 @@ pub(super) fn animate(time: Res<Time>, library: Res<Library>, mut bodies: Query<
             .map(|(play, (weight, rate))| (play, weight, rate))
         {
             play.weight = weight;
-            play.time += rate * dt;
+            // Wings keep one beat whatever the pace, so that the ways of
+            // flying can be mixed.
+            play.time += if species.anatomy().flies {
+                dt
+            } else {
+                rate * dt
+            };
         }
 
         let wanted = action_clip(action, dodge, weapon, moves).or_else(|| {

@@ -5,7 +5,7 @@ use bevy::{app::RunFixedMainLoopSystems, prelude::*};
 use crate::{
     camera::{CameraMode, TacticalRig},
     input::Actions,
-    sim::{ActionIntent, DuckIntent, LookIntent, Move, MoveIntent, Player, Position},
+    sim::{ActionIntent, DuckIntent, LookIntent, Move, MoveIntent, Player, Position, Weapon},
 };
 
 pub struct PlayerControlPlugin;
@@ -109,6 +109,9 @@ fn queue_move(
         (actions.dodge, Move::Dodge),
         (actions.jump, Move::Jump),
         (actions.parry, Move::Parry),
+        (actions.stab, Move::Slash(Weapon::STAB)),
+        (actions.leap, Move::Slash(Weapon::LEAP)),
+        (actions.wave, Move::Slash(Weapon::WAVE)),
         (actions.attack, Move::Attack),
     ];
     if let Some((_, wanted)) = pressed.into_iter().find(|(pressed, _)| *pressed) {

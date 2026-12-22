@@ -2,8 +2,8 @@
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use bevy_rpg::sim::{
-    Agility, Body, Facing, Footwork, Level, LookIntent, MoveIntent, MoveSpeed, Platform, Player,
-    Position, SIM_HZ, SimPlugin, Twist, Velocity,
+    Agility, Body, Facing, Footwork, Level, LookIntent, MoveIntent, MoveSpeed, Player, Position,
+    SIM_HZ, SimPlugin, Twist, Velocity,
 };
 
 /// An app where each `update` runs exactly one simulation tick.
@@ -110,7 +110,7 @@ fn turns_the_short_way_round() {
 fn whole_body_stays_on_the_platform() {
     let mut app = sim_app();
     let end = walk(&mut app, Vec2::new(1.0, -1.0), 1000);
-    let limit = Platform::default().half_extents - Body::default().radius;
+    let limit = Level::empty().half_extents - Body::default().radius;
     assert!(
         end.abs_diff_eq(Vec3::new(limit.x, 0.0, -limit.y), 1e-3),
         "{end}"

@@ -37,10 +37,13 @@ fn source(clip: Clip) -> Option<(&'static str, usize)> {
         Clip::SlashLevel => (SWORD_CLIPS, 1),
         Clip::SlashLow => (SWORD_CLIPS, 2),
         Clip::SlashFinish => (SWORD_CLIPS, 3),
-        Clip::Parry => (SWORD_CLIPS, 4),
-        Clip::Reel => (SWORD_CLIPS, 5),
-        Clip::Knockback => (SWORD_CLIPS, 6),
-        Clip::Bite | Clip::Lunge | Clip::Gore | Clip::Charge => return None,
+        Clip::StabDash => (SWORD_CLIPS, 4),
+        Clip::SlashLeap => (SWORD_CLIPS, 5),
+        Clip::Parry => (SWORD_CLIPS, 6),
+        Clip::Reel => (SWORD_CLIPS, 7),
+        Clip::Knockback => (SWORD_CLIPS, 8),
+        // The rest belong to beasts.
+        _ => return None,
     })
 }
 
@@ -96,11 +99,34 @@ const BULL: Look = Look {
     ..WOLF
 };
 
+const BAT: Look = Look {
+    model: "characters/bat/bat.glb",
+    head: "Head",
+    twist: &[("Neck", 0.5), ("Head", 0.5)],
+    attacks: &[Clip::Swoop, Clip::WingSlash],
+};
+
+const SPIDER: Look = Look {
+    model: "characters/spider/spider.glb",
+    head: "Head",
+    twist: &[("Head", 1.0)],
+    attacks: &[Clip::LegStab, Clip::Pounce],
+};
+
+const DRAGON: Look = Look {
+    model: "characters/dragon/dragon.glb",
+    attacks: &[Clip::WingSlash, Clip::WingGust, Clip::Bite, Clip::Dive],
+    ..BAT
+};
+
 fn look(species: Species) -> &'static Look {
     match species {
         Species::Human => &HUMAN,
         Species::Wolf => &WOLF,
         Species::Bull => &BULL,
+        Species::Bat => &BAT,
+        Species::Spider => &SPIDER,
+        Species::Dragon => &DRAGON,
     }
 }
 
@@ -270,22 +296,29 @@ fn rig_model(
     });
 }
 
-/// Shifts everyone but the player towards blue, to tell people apart.
+/// Shifts everyone but the player towards a colour, to tell people apart:
+/// blue for those who carry a weapon and brown for villagers.
 fn tint_others(
     ready: On<WorldInstanceReady>,
     owners: Owners,
     players: Query<(), With<Player>>,
+    armed: Query<(), With<Weapon>>,
     children: Query<&Children>,
     mut parts: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let model = ready.event().entity;
-    if !owners
-        .of(model)
-        .is_some_and(|(who, species)| species == Species::Human && !players.contains(who))
-    {
+    let Some((who, Species::Human)) = owners.of(model) else {
+        return;
+    };
+    if players.contains(who) {
         return;
     }
+    let tint = if armed.contains(who) {
+        Color::srgb(0.15, 0.35, 0.75)
+    } else {
+        Color::srgb(0.48, 0.30, 0.14)
+    };
     for part in children.iter_descendants(model) {
         let Ok(mut material) = parts.get_mut(part) else {
             continue;
@@ -293,7 +326,7 @@ fn tint_others(
         let Some(mut tinted) = materials.get(&material.0).cloned() else {
             continue;
         };
-        tinted.base_color = tinted.base_color.mix(&Color::srgb(0.15, 0.35, 0.75), 0.7);
+        tinted.base_color = tinted.base_color.mix(&tint, 0.7);
         material.0 = materials.add(tinted);
     }
 }
@@ -435,7 +468,7 @@ mod tests {
 
     #[test]
     fn twist_shares_add_up_to_the_whole_turn() {
-        for look in [HUMAN, WOLF, BULL] {
+        for look in [HUMAN, WOLF, BULL, BAT, SPIDER, DRAGON] {
             let total: f32 = look.twist.iter().map(|(_, share)| share).sum();
             assert!((total - 1.0).abs() < 1e-6, "{}: {total}", look.model);
         }
@@ -443,7 +476,7 @@ mod tests {
 
     #[test]
     fn beasts_clips_are_where_we_look_for_them() {
-        for look in [WOLF, BULL] {
+        for look in [WOLF, BULL, BAT, SPIDER, DRAGON] {
             let bytes = std::fs::read(format!("assets/{}", look.model)).unwrap();
             let text = String::from_utf8_lossy(&bytes);
             let listed = text.split("\"animations\"").nth(1).unwrap();

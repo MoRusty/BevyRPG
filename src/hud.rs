@@ -14,7 +14,7 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(give_bar)
-            .add_systems(Startup, spawn_player_bars)
+            .add_systems(Startup, (spawn_player_bars, spawn_move_list))
             .add_systems(Update, (fill_player_bars, place_bars));
     }
 }
@@ -71,6 +71,33 @@ fn spawn_player_bars(mut commands: Commands) {
             (bar(280.0, 18.0), children![(Gauge::Health, fill(HEALTH))]),
             (bar(220.0, 12.0), children![(Gauge::Stamina, fill(STAMINA))]),
         ],
+    ));
+}
+
+/// Which keys do what, as long as there is no menu to look it up in.
+fn spawn_move_list(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Move list"),
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(24.0),
+            bottom: Val::Px(24.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+            ..default()
+        },
+        BackgroundColor(BACKING),
+        children![(
+            Text::new(
+                "R  Stab dash\nF  Leaping slash\nC  Sword wave\n\
+                 Left / right mouse  Slash / parry\n\
+                 Shift / Space / Ctrl  Roll / jump / duck",
+            ),
+            TextFont {
+                font_size: FontSize::Px(13.0),
+                ..default()
+            },
+            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
+        )],
     ));
 }
 

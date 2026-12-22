@@ -27,7 +27,18 @@ my $GUARD_Z=-0.08; my $FPS=60;
 # get this many poses for each frame, in between as the game shows them.
 my $BETWEEN=4;
 
-# name => [clips to join end to end, whether they travel, adjustment]
+# Straightens the sword arm and points the blade ahead, by a part $w.
+sub thrust{ my($r,$p,$w)=@_; return if $w<=0; my @arm=map{$A->{id}{"DEF-$_.R"}}qw(upper_arm forearm hand);
+ for my $k(0..2){ my($R,$P)=globals($A,$r,$p); my $from=$k<2?[map{$P->[$arm[$k+1]][$_]-$P->[$arm[$k]][$_]}0..2]:qv($R->[$arm[2]],[0,0,1]); aim($A,$r,$p,$arm[$k],$from,$k<2?[0.18,0.10,1]:[0.03,-0.06,1],$w) } }
+# Off the ground by $up metres, with legs drawn up as in a jump by a part $w.
+my $JUMP=clip($A,'Jump_Start');
+sub airborne{ my($r,$p,$up,$w)=@_; my($R)=globals($A,$r,$p); $p->[$HIPS]=add($p->[$HIPS],qv(qi($R->[$A->{par}[$HIPS]]),[0,$up,0])); my($legs)=locals($A,$JUMP,0.45);
+ for my $b(qw(thigh shin foot toe)){ for my $s(qw(L R)){ my $i=$A->{id}{"DEF-$b.$s"}; $r->[$i]=between($r->[$i],$legs->[$i],$w) } } }
+# Straight lines through pairs of numbers.
+sub through{ my($x,@at)=@_; for(my $i=2;$i<@at;$i+=2){ return $at[$i-1]+($at[$i+1]-$at[$i-1])*($x-$at[$i-2])/($at[$i]-$at[$i-2]) if $x<=$at[$i] } $at[-1] }
+
+# name => [clips to join end to end, whether they travel, adjustment, and for
+# some: seconds, when in the clips to be, how far to have gone, a last change]
 my @new=(
  [Slash_Rising=>['Sword_Regular_A','Sword_Regular_A_Rec'],1],
  # Leans far forward, so its cut is at waist height. Straightening the back
@@ -36,6 +47,13 @@ my @new=(
  # The same cut leaning further in, at knee height, to be jumped.
  [Slash_Low=>["Sword_Regular_B","Sword_Regular_B_Rec"],1,sub{ my $t=shift; -16*smooth(0,0.17,$t)*(1-smooth(0.45,1.1,$t)) }],
  [Slash_Finish=>['Sword_Regular_C'],1],
+ # A dash whose sideways cut is made into a thrust.
+ [Stab_Dash=>['Sword_Dash_RM'],1,undef,{far=>sub{ covered(12.5,0.17,0.24,0.42,0.52,$_[0]) },fix=>sub{ my($r,$p,$t)=@_; thrust($r,$p,smooth(0.18,0.27,$t)*(1-smooth(0.60,0.95,$t))) }}],
+ # The overhead end of the combo, done while leaping.
+ [Slash_Leap=>['Sword_Regular_C'],1,undef,{len=>1.75,
+  at=>sub{ through($_[0],0,0.40,0.40,0.56,0.44,0.60,0.58,0.73,1.75,1.93) },
+  far=>sub{ my $x=($_[0]-0.10)/0.46; $x=0 if $x<0; $x=1 if $x>1; 3.0*$x },
+  fix=>sub{ my($r,$p,$t)=@_; my $x=($t-0.12)/0.42; my $h=$x>0&&$x<1?4*$x*(1-$x):0; airborne($r,$p,0.95*$h,smooth(0.10,0.24,$t)*(1-smooth(0.42,0.54,$t))) }}],
  [Parry=>['Sword_Block'],0],
  [Reel=>['Idle_Shield_Break'],0],
  # Thrown flat, then back up.
@@ -43,8 +61,8 @@ my @new=(
 );
 my(@baked,$bin); $bin=''; my(@acc,@views,@anims);
 sub put{ my($data,$n,$minmax)=@_; push @views,{buffer=>0,byteOffset=>length $bin,byteLength=>4*@$data}; my %a=(bufferView=>$#views,componentType=>5126,count=>@$data/$n,type=>{1=>'SCALAR',3=>'VEC3',4=>'VEC4'}->{$n}); if($minmax){ $a{min}=[$data->[0]+0]; $a{max}=[$data->[-1]+0] } $bin.=pack 'f<*',@$data; push @acc,\%a; $#acc }
-for my $new(@new){ my($name,$parts,$travels,$raise)=@$new; my @c=map{clip($B,$_)}@$parts; my $len=0; $len+=$_->{len} for @c; my $count=int($len*$FPS+0.5)+1; my(@T,@frames,@root);
- for my $k(0..$count-1){ my $t=$k/$FPS; $t=$len if $t>$len; push @T,$t; my $u=$t; my $c=$c[0]; if(@c>1&&$u>$c->{len}){ $u-=$c->{len}; $c=$c[1] }
+for my $new(@new){ my($name,$parts,$travels,$raise,$own)=@$new; my @c=map{clip($B,$_)}@$parts; my $len=0; $len+=$_->{len} for @c; $len=$own->{len} if $own->{len}; my $count=int($len*$FPS+0.5)+1; my(@T,@frames,@root);
+ for my $k(0..$count-1){ my $t=$k/$FPS; $t=$len if $t>$len; push @T,$t; my $u=$own->{at}?$own->{at}->($t):$t; my $c=$c[0]; if(@c>1&&$u>$c->{len}){ $u-=$c->{len}; $c=$c[1] }
   my($r,$p)=locals($B,$c,$u); my @r=map{$_->{rotation}||[0,0,0,1]}@{$A->{g}{nodes}}; my @p=map{$_->{translation}||[0,0,0]}@{$A->{g}{nodes}};
   for my $i(0..$#{$B->{g}{nodes}}){ my $o=ours($B->{g}{nodes}[$i]{name}); next unless defined $o && defined $A->{id}{$o}; $r[$A->{id}{$o}]=$r->[$i]; $p[$A->{id}{$o}]=$p->[$i] }
   # Only the bones are written, so whatever moves above the hips goes into them.
@@ -52,7 +70,8 @@ for my $new(@new){ my($name,$parts,$travels,$raise)=@$new; my @c=map{clip($B,$_)
     for my $i(0..$#r){ my $n=$A->{g}{nodes}[$i]; next if $n->{name}=~/^DEF/; $r[$i]=$n->{rotation}||[0,0,0,1]; $p[$i]=$n->{translation}||[0,0,0] }
     ($R,$P)=globals($A,\@r,\@p); my $q=$A->{par}[$HIPS]; my $o=$P->[$q];
     $r[$HIPS]=qm(qi($R->[$q]),$hr); $p[$HIPS]=qv(qi($R->[$q]),[map{$hp->[$_]-$o->[$_]}0..2]) }
-  my $z=0; if($travels){ my($R,$P)=globals($A,\@r,\@p); $z=$P->[$HIPS][2]-$GUARD_Z; my $q=$A->{par}[$HIPS]; $p[$HIPS]=add($p[$HIPS],qv(qi($R->[$q]),[0,0,-$z])) } push @root,$z;
+  my $z=0; if($travels){ my($R,$P)=globals($A,\@r,\@p); $z=$P->[$HIPS][2]-$GUARD_Z; my $q=$A->{par}[$HIPS]; $p[$HIPS]=add($p[$HIPS],qv(qi($R->[$q]),[0,0,-$z])) } $z=$own->{far}->($t) if $own->{far}; push @root,$z;
+  $own->{fix}->(\@r,\@p,$t) if $own->{fix};
   if($raise){ for my $j([$SPINE,-$raise->($t)],[$NECK,0.6*$raise->($t)]){ my($R)=globals($A,\@r,\@p); my $q=$R->[$A->{par}[$j->[0]]]; $r[$j->[0]]=qm(qm(qi($q),qm(qa([1,0,0],$j->[1]),$q)),$r[$j->[0]]) } }
   push @frames,[\@r,\@p] }
  my $in=put(\@T,1,1); my(@ch,@sa);

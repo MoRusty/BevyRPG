@@ -11,6 +11,9 @@ fn baked(species: Species) -> &'static str {
         Species::Human => include_str!("../../assets/characters/mannequin/poses.txt"),
         Species::Wolf => include_str!("../../assets/characters/wolf/poses.txt"),
         Species::Bull => include_str!("../../assets/characters/bull/poses.txt"),
+        Species::Bat => include_str!("../../assets/characters/bat/poses.txt"),
+        Species::Spider => include_str!("../../assets/characters/spider/poses.txt"),
+        Species::Dragon => include_str!("../../assets/characters/dragon/poses.txt"),
     }
 }
 
@@ -46,6 +49,8 @@ named!(Clip {
     SlashLevel = "Slash_Level",
     SlashLow = "Slash_Low",
     SlashFinish = "Slash_Finish",
+    StabDash = "Stab_Dash",
+    SlashLeap = "Slash_Leap",
     Parry = "Parry",
     HurtChest = "Hit_Chest",
     HurtHead = "Hit_Head",
@@ -56,10 +61,17 @@ named!(Clip {
     Lunge = "Lunge",
     Gore = "Gore",
     Charge = "Charge",
+    Swoop = "Swoop",
+    WingSlash = "Wing_Slash",
+    WingGust = "Wing_Gust",
+    Dive = "Dive",
+    LegStab = "Leg_Stab",
+    Pounce = "Pounce",
 });
 
 named!(
-/// A beast's front legs count as its arms, down to the paw or hoof.
+/// A beast's front legs or wings count as its arms, down to the end. Joints
+/// that a kind of body doesn't have stay at its hips.
 Joint {
     Hips = "hips",
     Chest = "chest",
@@ -80,10 +92,21 @@ Joint {
     FootR = "foot_R",
     ToeR = "toe_R",
     Nose = "nose",
-    /// The two ends of whatever it strikes with: a blade, a wolf's jaws, or a
-    /// bull's two horns.
+    /// The two ends of whatever it mainly strikes with: a blade, a wolf's
+    /// jaws, or a bull's two horns.
     Hilt = "hilt",
     Tip = "tip",
+    TailMid = "tail_mid",
+    TailTip = "tail_tip",
+    /// A spider's middle legs.
+    MidElbowL = "mid_elbow_L",
+    MidHandL = "mid_hand_L",
+    MidKneeL = "mid_knee_L",
+    MidFootL = "mid_foot_L",
+    MidElbowR = "mid_elbow_R",
+    MidHandR = "mid_hand_R",
+    MidKneeR = "mid_knee_R",
+    MidFootR = "mid_foot_R",
 });
 
 pub const JOINTS: usize = Joint::ALL.len();
@@ -105,8 +128,12 @@ pub struct Library([Moves; Species::ALL.len()]);
 
 impl Library {
     pub fn baked() -> Result<Self, String> {
-        let [human, wolf, bull] = Species::ALL.map(|species| Moves::parse(baked(species)));
-        Ok(Self([human?, wolf?, bull?]))
+        let mut moves = Vec::with_capacity(Species::ALL.len());
+        for species in Species::ALL {
+            moves.push(Moves::parse(baked(species))?);
+        }
+        let all = moves.try_into().map_err(|_| "a species is missing")?;
+        Ok(Self(all))
     }
 
     pub fn of(&self, species: Species) -> &Moves {
@@ -131,11 +158,12 @@ impl Moves {
             match line.split_whitespace().next() {
                 Some("joints") => {
                     let names: Vec<_> = words.skip(1).collect();
+                    let column = |joint: Joint| names.iter().position(|name| *name == joint.name());
+                    let hips = column(Joint::Hips).ok_or("there are no hips")?;
                     order = Joint::ALL
                         .iter()
-                        .map(|joint| names.iter().position(|name| *name == joint.name()))
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or("a joint is missing")?;
+                        .map(|&joint| column(joint).unwrap_or(hips))
+                        .collect();
                 }
                 Some("clip") => {
                     let name = words.nth(1).unwrap_or_default();
@@ -222,14 +250,13 @@ mod tests {
     #[test]
     fn everyone_has_the_clips_they_use() {
         let library = Library::baked().unwrap();
-        let beastly = [Clip::Bite, Clip::Lunge, Clip::Gore, Clip::Charge];
-        let human = library.of(Species::Human);
-        for clip in Clip::ALL {
-            assert_ne!(human.has(clip), beastly.contains(&clip), "{clip:?}");
-        }
         for (species, weapon) in [
+            (Species::Human, Weapon::sword()),
             (Species::Wolf, Weapon::jaws()),
             (Species::Bull, Weapon::horns()),
+            (Species::Bat, Weapon::bat_wings()),
+            (Species::Spider, Weapon::spider_legs()),
+            (Species::Dragon, Weapon::dragon()),
         ] {
             let moves = library.of(species);
             for clip in [Clip::Guard, Clip::Walk, Clip::Jog, Clip::Fall, Clip::Reel] {

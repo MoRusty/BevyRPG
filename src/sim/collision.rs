@@ -2,15 +2,41 @@
 //! hit; how that affects the character is decided here.
 
 use avian3d::prelude::{
-    Collider, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody, Rotation,
-    SpatialQueryFilter,
+    Collider, CollisionLayers, LayerMask, MoveAndSlide, MoveAndSlideConfig,
+    MoveAndSlideHitResponse, PhysicsLayer, RigidBody, Rotation, SpatialQueryFilter,
 };
 use bevy::prelude::*;
 
-use super::{Body, Character, Facing, Platform, Position, Velocity};
+use super::{Body, Character, Facing, Level, Position, Species, Velocity};
 
 /// The gap kept between a body and whatever it touches, in metres.
 const SKIN: f32 = 0.01;
+
+/// What there is to bump into.
+#[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
+pub(super) enum Layer {
+    /// Ground, walls and trees.
+    #[default]
+    Solid,
+    /// Whoever stands on the ground.
+    Walker,
+    /// Whoever is on the wing. In nobody's way.
+    Flier,
+    /// What only beasts can't pass.
+    Ward,
+}
+
+/// What stops this kind of body.
+fn obstacles(species: Species) -> LayerMask {
+    let mut mask = LayerMask::from(Layer::Solid);
+    if !species.anatomy().flies {
+        mask |= Layer::Walker;
+    }
+    if species != Species::Human {
+        mask |= Layer::Ward;
+    }
+    mask
+}
 
 #[derive(Resource, Clone, Debug)]
 pub struct GroundRules {
@@ -48,20 +74,30 @@ pub enum Footing {
 /// Gives each new character a solid body.
 pub(super) fn embody(
     added: On<Add<Character>>,
-    bodies: Query<(&Body, &Position, &Facing)>,
+    bodies: Query<(&Species, &Body, &Position, &Facing)>,
     mut commands: Commands,
 ) {
     let entity = added.event().entity;
-    let Ok((body, position, facing)) = bodies.get(entity) else {
+    let Ok((species, body, position, facing)) = bodies.get(entity) else {
         return;
     };
     commands
         .entity(entity)
-        .insert(solid_body(body, *position, *facing));
+        .insert(solid_body(*species, body, *position, *facing));
 }
 
 /// What makes a character solid.
-pub(super) fn solid_body(body: &Body, position: Position, facing: Facing) -> impl Bundle {
+pub(super) fn solid_body(
+    species: Species,
+    body: &Body,
+    position: Position,
+    facing: Facing,
+) -> impl Bundle {
+    let layer = if species.anatomy().flies {
+        Layer::Flier
+    } else {
+        Layer::Walker
+    };
     // Thinner by the skin, so that feet rest exactly on the ground.
     let upright = Collider::capsule(body.radius - SKIN, body.height - 2.0 * body.radius);
     let shape = match body.trunk {
@@ -82,6 +118,7 @@ pub(super) fn solid_body(body: &Body, position: Position, facing: Facing) -> imp
     (
         RigidBody::Kinematic,
         shape,
+        CollisionLayers::new(layer, LayerMask::ALL),
         avian3d::prelude::Position(body.centre(position)),
         Rotation(turned(body, facing)),
     )
@@ -96,7 +133,7 @@ fn turned(body: &Body, facing: Facing) -> Quat {
 }
 
 type Mover = (
-    Entity,
+    (Entity, &'static Species),
     &'static mut Position,
     &'static mut Velocity,
     &'static mut Footing,
@@ -107,7 +144,7 @@ type Mover = (
 
 pub(super) fn move_bodies(
     time: Res<Time>,
-    platform: Res<Platform>,
+    level: Res<Level>,
     rules: Res<GroundRules>,
     world: MoveAndSlide,
     mut movers: Query<Mover>,
@@ -119,7 +156,9 @@ pub(super) fn move_bodies(
         ..default()
     };
 
-    for (entity, mut position, mut velocity, mut footing, body, facing, collider) in &mut movers {
+    for ((entity, species), mut position, mut velocity, mut footing, body, facing, collider) in
+        &mut movers
+    {
         let turn = turned(body, *facing);
         let ground = match *footing {
             Footing::Ground(normal) => Some(normal),
@@ -138,7 +177,8 @@ pub(super) fn move_bodies(
             (None, _) => Vec3::new(velocity.0.x, 0.0, velocity.0.y),
         };
 
-        let filter = SpatialQueryFilter::from_excluded_entities([entity]);
+        let filter =
+            SpatialQueryFilter::from_excluded_entities([entity]).with_mask(obstacles(*species));
         let mut blocked = false;
         let moved = world.move_and_slide(
             collider,
@@ -169,9 +209,9 @@ pub(super) fn move_bodies(
         }
         position.0 = moved.position - body.centre(Position::default());
 
-        // Keep the whole body on the platform, not just its centre. Lose the
+        // Keep the whole body on the ground, not just its centre. Lose the
         // speed that pushed into an edge; keep sliding along it.
-        let limit = (platform.half_extents - body.radius).max(Vec2::ZERO);
+        let limit = (level.half_extents - body.radius).max(Vec2::ZERO);
         let wanted = position.0.xz();
         let inside = wanted.clamp(-limit, limit);
         velocity.0 = Vec2::select(inside.cmpeq(wanted), velocity.0, Vec2::ZERO);

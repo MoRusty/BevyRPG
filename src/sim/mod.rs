@@ -16,6 +16,7 @@ mod poses;
 mod recoil;
 mod sparring;
 mod species;
+mod waves;
 mod weapon;
 
 use avian3d::{PhysicsPlugins, physics_transform::PhysicsTransformConfig};
@@ -24,11 +25,11 @@ use bevy::prelude::*;
 pub use collision::{Footing, GroundRules};
 pub use combat::{
     Action, ActionIntent, CombatRules, Commitment, Dodge, Drive, DuckIntent, Health, Hit, HitPause,
-    Move, Parried, Revives, Stagger, Stamina, Tempo,
+    Move, Parried, Realm, Revives, Stagger, Stamina, Tempo,
 };
 pub use contact::Part;
-pub use hunting::{Habit, Hunter, bull, wolf};
-pub use level::{Level, Platform, Shape, Solid};
+pub use hunting::{Habit, Hunter, bat, bull, dragon, spider, wolf};
+pub use level::{Level, Prop, PropKind, Shape, Solid};
 pub use motion::{Crouch, GAITS, GaitSettings, LAYERS, Motion, Play, Pose, PreviousMotion};
 pub use movement::{
     Body, Handling, MoveIntent, MoveSpeed, Position, PreviousPosition, Trunk, Velocity,
@@ -40,7 +41,8 @@ pub use poses::{Clip, Joint, Library, Moves};
 pub use recoil::Recoil;
 pub use sparring::{Phrase, Sparring};
 pub use species::{Anatomy, Limb, Species};
-pub use weapon::{Attack, Cut, Parry, Weapon};
+pub use waves::{Flying, Wave, WaveKind};
+pub use weapon::{Attack, Cut, Edge, Force, Parry, Weapon};
 
 pub const SIM_HZ: f64 = 60.0;
 
@@ -60,10 +62,10 @@ impl Plugin for SimPlugin {
                 transform_to_collider_scale: false,
             })
             .insert_resource(Time::<Fixed>::from_hz(SIM_HZ))
-            .init_resource::<Platform>()
             .init_resource::<Level>()
             .init_resource::<GroundRules>()
             .init_resource::<CombatRules>()
+            .init_resource::<combat::Blows>()
             .add_message::<Hit>()
             .add_message::<Parried>()
             .add_observer(collision::embody)
@@ -72,11 +74,14 @@ impl Plugin for SimPlugin {
                 FixedUpdate,
                 (
                     movement::remember_pose,
-                    watch_player,
-                    sparring::take_offence,
-                    sparring::spar,
-                    hunting::turn_on_attacker,
-                    hunting::hunt,
+                    (
+                        watch_player,
+                        sparring::take_offence,
+                        sparring::spar,
+                        hunting::turn_on_attacker,
+                        hunting::hunt,
+                    )
+                        .chain(),
                     combat::advance,
                     orientation::orient,
                     motion::duck,
@@ -86,7 +91,7 @@ impl Plugin for SimPlugin {
                     recoil::swing_back,
                     motion::animate,
                     motion::pose,
-                    combat::strike,
+                    (waves::throw, combat::strike, waves::sweep, combat::land).chain(),
                     combat::settle_corpses,
                     combat::revive,
                 )
@@ -115,6 +120,7 @@ impl Plugin for SimPlugin {
     Body,
     Footing,
     Health,
+    Realm,
     Stamina,
     Action,
     ActionIntent,

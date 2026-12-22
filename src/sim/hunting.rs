@@ -4,9 +4,9 @@
 use bevy::prelude::*;
 
 use super::{
-    Action, ActionIntent, Agility, Body, Character, Facing, Handling, Health, Hit, LookIntent,
-    Move, MoveIntent, MoveSpeed, Player, Position, Revives, Species, Velocity, Weapon,
-    movement::Trunk,
+    Action, ActionIntent, Agility, Body, Character, Facing, Handling, Health, Hit, Level,
+    LookIntent, Move, MoveIntent, MoveSpeed, Player, Position, Realm, Revives, Species, Stamina,
+    Velocity, Weapon, movement::Trunk,
 };
 
 /// One attack, and when to use it.
@@ -32,6 +32,8 @@ pub struct Hunter {
     /// Metres within which someone becomes prey, and beyond which they got away.
     pub notices: f32,
     pub gives_up: f32,
+    /// Metres from home beyond which nobody is worth going after.
+    pub roams: f32,
     /// Metres kept from the prey while stalking, at least and at most.
     pub distance: (f32, f32),
     /// Fraction of full speed while stalking.
@@ -82,6 +84,7 @@ pub fn wolf() -> impl Bundle {
             wait: HABITS[0].wait,
             notices: 8.0,
             gives_up: 14.0,
+            roams: 24.0,
             distance: (3.0, 4.0),
             pace: 0.32,
             circling: 0.8,
@@ -145,6 +148,7 @@ pub fn bull() -> impl Bundle {
             wait: HABITS[0].wait,
             notices: 9.0,
             gives_up: 15.0,
+            roams: 22.0,
             distance: (0.0, 5.0),
             pace: 0.5,
             circling: 0.0,
@@ -180,10 +184,211 @@ pub fn bull() -> impl Bundle {
     )
 }
 
-/// Whoever hurts a beast becomes its prey.
-pub(super) fn turn_on_attacker(mut hits: MessageReader<Hit>, mut hunters: Query<&mut Hunter>) {
+/// Hovers out of reach, then drops on its prey or spins past it.
+pub fn bat() -> impl Bundle {
+    const HABITS: [Habit; 5] = {
+        const fn swoop(wait: f32) -> Habit {
+            Habit {
+                attack: Weapon::SWOOP,
+                wait,
+                reach: (2.0, 3.3),
+            }
+        }
+        const fn wing(wait: f32) -> Habit {
+            Habit {
+                attack: Weapon::WING,
+                wait,
+                reach: (0.8, 2.3),
+            }
+        }
+        [swoop(1.5), wing(1.2), swoop(0.9), swoop(1.8), wing(0.7)]
+    };
+    (
+        Species::Bat,
+        Weapon::bat_wings(),
+        Hunter {
+            prey: None,
+            habits: &HABITS,
+            turns: 0,
+            wait: HABITS[0].wait,
+            notices: 9.0,
+            gives_up: 14.0,
+            roams: 24.0,
+            distance: (3.6, 4.8),
+            pace: 0.6,
+            circling: 0.9,
+            side: 1.0,
+        },
+        Body {
+            radius: 0.35,
+            height: 2.6,
+            trunk: None,
+        },
+        Health {
+            current: 55.0,
+            max: 55.0,
+        },
+        MoveSpeed(5.0),
+        Handling {
+            acceleration: 14.0,
+            braking: 12.0,
+            commitment: 140.0,
+            ..default()
+        },
+        Agility {
+            turn_speed: 6.0,
+            max_twist: 40_f32.to_radians(),
+            pivot_at: 15_f32.to_radians(),
+            ..default()
+        },
+    )
+}
+
+/// Creeps in, stabs with its front legs, often twice, and springs at whoever
+/// backs away.
+pub fn spider() -> impl Bundle {
+    const HABITS: [Habit; 6] = {
+        const fn stab(wait: f32) -> Habit {
+            Habit {
+                attack: Weapon::LEGS,
+                wait,
+                reach: (0.0, 2.7),
+            }
+        }
+        const fn pounce(wait: f32) -> Habit {
+            Habit {
+                attack: Weapon::POUNCE,
+                wait,
+                reach: (3.6, 5.6),
+            }
+        }
+        [
+            pounce(1.0),
+            stab(0.5),
+            stab(0.05),
+            pounce(1.3),
+            stab(0.7),
+            stab(0.05),
+        ]
+    };
+    (
+        Species::Spider,
+        Weapon::spider_legs(),
+        Hunter {
+            prey: None,
+            habits: &HABITS,
+            turns: 0,
+            wait: HABITS[0].wait,
+            notices: 9.0,
+            gives_up: 16.0,
+            roams: 24.0,
+            distance: (2.6, 4.4),
+            pace: 0.6,
+            circling: 0.6,
+            side: 1.0,
+        },
+        Body {
+            radius: 0.5,
+            height: 1.1,
+            trunk: None,
+        },
+        Health {
+            current: 260.0,
+            max: 260.0,
+        },
+        MoveSpeed(4.8),
+        Handling {
+            acceleration: 16.0,
+            commitment: 120.0,
+            ..default()
+        },
+        Agility {
+            turn_speed: 4.0,
+            max_twist: 25_f32.to_radians(),
+            pivot_at: 10_f32.to_radians(),
+            ..default()
+        },
+    )
+}
+
+/// A whole realm above everything else here. Slow to turn, and every attack
+/// can be seen coming, but no mistake is forgiven.
+pub fn dragon() -> impl Bundle {
+    const HABITS: [Habit; 7] = {
+        const fn habit(attack: usize, wait: f32, nearest: f32, furthest: f32) -> Habit {
+            Habit {
+                attack,
+                wait,
+                reach: (nearest, furthest),
+            }
+        }
+        [
+            habit(Weapon::GUST, 1.2, 3.5, 12.0),
+            habit(Weapon::DIVE, 0.8, 6.5, 9.5),
+            habit(Weapon::WING, 1.0, 0.0, 4.2),
+            habit(Weapon::SNAP, 0.8, 2.8, 5.0),
+            habit(Weapon::GUST, 0.6, 2.5, 12.0),
+            habit(Weapon::WING, 0.9, 0.0, 4.2),
+            habit(Weapon::DIVE, 1.4, 6.5, 9.5),
+        ]
+    };
+    (
+        (Species::Dragon, Realm(1)),
+        Weapon::dragon(),
+        Hunter {
+            prey: None,
+            habits: &HABITS,
+            turns: 0,
+            wait: HABITS[0].wait,
+            notices: 15.0,
+            gives_up: 24.0,
+            roams: 24.0,
+            distance: (3.5, 8.0),
+            pace: 0.4,
+            circling: 0.5,
+            side: 1.0,
+        },
+        Body {
+            radius: 0.9,
+            height: 5.2,
+            trunk: None,
+        },
+        Health {
+            current: 500.0,
+            max: 500.0,
+        },
+        Stamina {
+            regain: 60.0,
+            ..default()
+        },
+        MoveSpeed(5.5),
+        Handling {
+            acceleration: 7.0,
+            braking: 9.0,
+            commitment: 140.0,
+            ..default()
+        },
+        Agility {
+            turn_speed: 2.2,
+            look_smoothing: 5.0,
+            max_twist: 45_f32.to_radians(),
+            pivot_at: 12_f32.to_radians(),
+            ..default()
+        },
+    )
+}
+
+/// Whoever hurts a beast becomes its prey, unless one of its own kind got in
+/// the way.
+pub(super) fn turn_on_attacker(
+    mut hits: MessageReader<Hit>,
+    mut hunters: Query<&mut Hunter>,
+    species: Query<&Species>,
+) {
     for hit in hits.read() {
-        if let Ok(mut hunter) = hunters.get_mut(hit.target) {
+        if species.get(hit.attacker).ok() != species.get(hit.target).ok()
+            && let Ok(mut hunter) = hunters.get_mut(hit.target)
+        {
             hunter.prey = Some(hit.attacker);
         }
     }
@@ -203,6 +408,7 @@ type Beast = (
 
 pub(super) fn hunt(
     time: Res<Time>,
+    level: Res<Level>,
     others: Query<(Entity, &Position, &Action, Has<Player>)>,
     mut hunters: Query<Beast>,
 ) {
@@ -233,19 +439,25 @@ pub(super) fn hunt(
             continue;
         }
         let offset_to = |there: &Position| (there.0 - position.0).xz();
-        let alive = |theirs: &Action| !matches!(theirs, Action::Dead { .. });
+        let home = revives.map_or(position.0, |revives| revives.home);
+        // Alive, and somewhere it would follow them to.
+        let fair = |there: &Position, theirs: &Action| {
+            !matches!(theirs, Action::Dead { .. })
+                && !level.is_haven(there.0)
+                && there.0.distance(home) < hunter.roams
+        };
         let known =
             hunter
                 .prey
                 .and_then(|prey| others.get(prey).ok())
                 .filter(|(_, there, theirs, _)| {
-                    alive(theirs) && offset_to(there).length() < hunter.gives_up
+                    fair(there, theirs) && offset_to(there).length() < hunter.gives_up
                 });
         let prey = known.or_else(|| {
             others
                 .iter()
                 .filter(|(_, there, theirs, player)| {
-                    *player && alive(theirs) && offset_to(there).length() < hunter.notices
+                    *player && fair(there, theirs) && offset_to(there).length() < hunter.notices
                 })
                 .min_by(|a, b| {
                     let distance = |there| offset_to(there).length();
@@ -254,11 +466,9 @@ pub(super) fn hunt(
         });
         hunter.prey = prey.map(|(entity, ..)| entity);
         let Some((_, there, ..)) = prey else {
-            if let Some(revives) = revives {
-                let back = (revives.home - position.0).xz();
-                if back.length() > HOME {
-                    movement.0 = back.normalize_or_zero() * HOMEWARD;
-                }
+            let back = (home - position.0).xz();
+            if back.length() > HOME {
+                movement.0 = back.normalize_or_zero() * HOMEWARD;
             }
             continue;
         };
@@ -296,8 +506,9 @@ pub(super) fn hunt(
             hunter.move_on();
             continue;
         }
-        // Don't chase or back into a wall for ever.
-        if hunter.wait < -PATIENCE || (hunter.wait < -0.4 && velocity.0.length() < 0.1) {
+        // Don't chase or back into a wall for ever. Turning on the spot is fine.
+        let stuck = movement.0 != Vec2::ZERO && velocity.0.length() < 0.1;
+        if hunter.wait < -PATIENCE || (hunter.wait < -0.4 && stuck) {
             hunter.move_on();
         }
     }

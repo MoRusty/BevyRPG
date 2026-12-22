@@ -1,17 +1,23 @@
-//! Weapons, and how each swing of one goes. Jaws and horns are weapons too.
+//! Weapons, and how each swing of one goes. Jaws, horns and wings are weapons
+//! too.
 
 use bevy::prelude::*;
 
-use super::poses::Clip;
+use super::{
+    poses::{Clip, Joint},
+    waves::{Wave, WaveKind},
+};
 
 /// What someone fights with.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Weapon {
     pub attacks: &'static [Attack],
-    /// Metres from the middle of whatever strikes to its surface.
-    pub girth: f32,
     pub parry: Parry,
 }
+
+/// What strikes: everything between two joints, and the metres from the middle
+/// of it to its surface.
+pub type Edge = (Joint, Joint, f32);
 
 /// One swing. Times are seconds into its clip, which plays at `rates`.
 #[derive(Clone, Copy, Debug)]
@@ -22,7 +28,11 @@ pub struct Attack {
     pub stamina: f32,
     /// Playing speeds, each up to a time. Slow while winding up, then quick.
     pub rates: &'static [(f32, f32)],
+    /// What is dangerous during its cuts.
+    pub edges: &'static [Edge],
     pub cuts: &'static [Cut],
+    /// Waves of qi or wind that it sends off, and when.
+    pub throws: &'static [(f32, Wave)],
     /// Metres stepped forward while winding up, besides what the clip travels.
     /// Keeps up with a victim who was just driven back.
     pub step_in: f32,
@@ -40,6 +50,12 @@ pub struct Attack {
 pub struct Cut {
     pub from: f32,
     pub to: f32,
+    pub force: Force,
+}
+
+/// What a blow does to whoever it lands on.
+#[derive(Clone, Copy, Debug)]
+pub struct Force {
     pub damage: f32,
     /// How hard it feels, from 0 to 1: how long the blow hangs, how far the
     /// victim is thrown over and how much the view shakes.
@@ -48,6 +64,17 @@ pub struct Cut {
     pub push: f32,
     /// Throws a victim back instead of only making them flinch.
     pub heavy: bool,
+}
+
+impl Force {
+    const fn new(damage: f32, weight: f32, push: f32, heavy: bool) -> Self {
+        Self {
+            damage,
+            weight,
+            push,
+            heavy,
+        }
+    }
 }
 
 /// Knocking a blow aside with a weapon. Times are in seconds from its start.
@@ -74,6 +101,21 @@ impl Parry {
 }
 
 impl Attack {
+    /// What most attacks have in common.
+    const PLAIN: Self = Self {
+        clip: Clip::Idle,
+        unstoppable: false,
+        stamina: 0.0,
+        rates: &[],
+        edges: &[],
+        cuts: &[],
+        throws: &[],
+        step_in: 0.0,
+        chain_at: 0.0,
+        next: 0,
+        recover_at: 0.0,
+        free_at: 0.0,
+    };
     pub fn rate(&self, time: f32) -> f32 {
         self.rates
             .iter()
@@ -86,9 +128,12 @@ impl Attack {
         self.step_in * EaseFunction::SmoothStep.sample_clamped(time / self.strikes_at())
     }
 
-    /// When the blade first becomes dangerous.
+    /// When it first becomes dangerous.
     pub fn strikes_at(&self) -> f32 {
-        self.cuts.first().map_or(0.0, |cut| cut.from)
+        let cuts = self.cuts.iter().map(|cut| cut.from);
+        cuts.chain(self.throws.iter().map(|(at, _)| *at))
+            .reduce(f32::min)
+            .unwrap_or_default()
     }
 }
 
@@ -101,66 +146,65 @@ impl Weapon {
     pub const FINISH: usize = 2;
     /// Across at knee height, from left to right. Can be jumped.
     pub const LOW: usize = 3;
+    /// A long dash with the blade held out ahead. Straight, once begun.
+    pub const STAB: usize = 4;
+    /// A leap over whatever is low, ending in a blow from overhead.
+    pub const LEAP: usize = 5;
+    /// A rising slash whose qi flies on ahead.
+    pub const WAVE: usize = 6;
 
     pub fn sword() -> Self {
         const LIGHT: Cut = Cut {
             from: 0.20,
             to: 0.30,
-            damage: 20.0,
-            weight: 0.5,
-            push: 4.5,
-            heavy: false,
+            force: Force::new(20.0, 0.5, 4.5, false),
         };
-        const SWORD: [Attack; 4] = [
+        const BLADE: &[Edge] = &[(Joint::Hilt, Joint::Tip, 0.02)];
+        const SWORD: [Attack; 7] = [
             Attack {
                 clip: Clip::SlashRising,
-                unstoppable: false,
                 stamina: 16.0,
                 rates: &[(0.17, 0.45), (0.30, 1.0), (0.43, 0.7), (9.0, 1.1)],
+                edges: BLADE,
                 cuts: &[Cut {
                     from: 0.195,
                     to: 0.285,
                     ..LIGHT
                 }],
-                step_in: 0.0,
                 chain_at: 0.40,
                 next: Weapon::LEVEL,
                 recover_at: 0.36,
                 free_at: 0.60,
+                ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::SlashLevel,
-                unstoppable: false,
                 stamina: 16.0,
                 rates: &[(0.19, 0.45), (0.31, 1.0), (0.53, 0.9), (9.0, 1.1)],
+                edges: BLADE,
                 cuts: &[LIGHT],
                 step_in: 0.65,
                 chain_at: 0.45,
                 next: Weapon::FINISH,
                 recover_at: 0.40,
                 free_at: 0.72,
+                ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::SlashFinish,
-                unstoppable: false,
                 stamina: 26.0,
                 rates: &[(0.06, 0.5), (0.20, 0.8), (0.57, 0.9), (0.72, 1.0)],
+                edges: BLADE,
                 cuts: &[
                     Cut {
                         from: 0.07,
                         to: 0.21,
-                        damage: 14.0,
-                        weight: 0.4,
-                        push: 2.5,
-                        heavy: false,
+                        force: Force::new(14.0, 0.4, 2.5, false),
                     },
                     Cut {
                         from: 0.60,
                         to: 0.72,
-                        damage: 32.0,
-                        weight: 1.0,
-                        push: 10.0,
-                        heavy: true,
+                        force: Force::new(32.0, 1.0, 10.0, true),
                     },
                 ],
                 step_in: 0.65,
@@ -168,23 +212,80 @@ impl Weapon {
                 next: Weapon::RISING,
                 recover_at: 0.95,
                 free_at: 1.15,
+                ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::SlashLow,
-                unstoppable: false,
                 stamina: 16.0,
                 rates: &[(0.19, 0.45), (0.31, 1.0), (0.53, 0.9), (9.0, 1.1)],
+                edges: BLADE,
                 cuts: &[LIGHT],
                 step_in: 0.65,
                 chain_at: 0.45,
                 next: Weapon::FINISH,
                 recover_at: 0.40,
                 free_at: 0.72,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::StabDash,
+                stamina: 24.0,
+                rates: &[(0.17, 0.7), (0.52, 0.8), (0.70, 0.8), (9.0, 1.4)],
+                edges: BLADE,
+                cuts: &[Cut {
+                    from: 0.23,
+                    to: 0.50,
+                    force: Force::new(26.0, 0.7, 7.0, false),
+                }],
+                chain_at: 0.60,
+                next: Weapon::RISING,
+                recover_at: 0.56,
+                free_at: 0.80,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::SlashLeap,
+                stamina: 32.0,
+                rates: &[(0.10, 0.6), (0.45, 0.8), (0.60, 0.9), (9.0, 1.0)],
+                edges: BLADE,
+                cuts: &[Cut {
+                    from: 0.45,
+                    to: 0.59,
+                    force: Force::new(38.0, 1.0, 10.0, true),
+                }],
+                chain_at: 0.95,
+                next: Weapon::RISING,
+                recover_at: 0.85,
+                free_at: 1.05,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::SlashRising,
+                stamina: 30.0,
+                rates: &[(0.17, 0.32), (0.30, 1.0), (0.43, 0.7), (9.0, 1.1)],
+                throws: &[(
+                    0.24,
+                    Wave {
+                        kind: WaveKind::Sword,
+                        // Low on the right to high on the left, as the blade goes.
+                        ends: (Vec2::new(0.55, 0.45), Vec2::new(-0.55, 2.35)),
+                        girth: 0.09,
+                        start: 0.5,
+                        speed: 15.0,
+                        range: 9.0,
+                        spread: 0.0,
+                        force: Force::new(22.0, 0.55, 5.0, false),
+                    },
+                )],
+                chain_at: 0.45,
+                next: Weapon::LEVEL,
+                recover_at: 0.40,
+                free_at: 0.62,
+                ..Attack::PLAIN
             },
         ];
         Self {
             attacks: &SWORD,
-            girth: 0.02,
             parry: Parry {
                 stamina: 12.0,
                 window: 0.24,
@@ -204,46 +305,39 @@ impl Weapon {
         const JAWS: [Attack; 2] = [
             Attack {
                 clip: Clip::Bite,
-                unstoppable: false,
                 stamina: 12.0,
                 rates: &[(0.20, 0.62), (0.48, 1.1), (0.83, 3.0), (9.0, 1.4)],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.07)],
                 cuts: &[Cut {
                     from: 0.26,
                     to: 0.46,
-                    damage: 13.0,
-                    weight: 0.45,
-                    push: 3.0,
-                    heavy: false,
+                    force: Force::new(13.0, 0.45, 3.0, false),
                 }],
-                step_in: 0.0,
                 chain_at: 1.20,
                 next: Weapon::BITE,
                 recover_at: 1.10,
                 free_at: 1.15,
+                ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::Lunge,
-                unstoppable: false,
                 stamina: 25.0,
                 rates: &[(0.20, 0.55), (0.34, 0.9), (1.0, 1.15), (9.0, 0.9)],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.07)],
                 cuts: &[Cut {
                     from: 0.40,
                     to: 0.97,
-                    damage: 22.0,
-                    weight: 0.75,
-                    push: 7.0,
-                    heavy: false,
+                    force: Force::new(22.0, 0.75, 7.0, false),
                 }],
-                step_in: 0.0,
                 chain_at: 1.45,
                 next: Weapon::BITE,
                 recover_at: 1.40,
                 free_at: 1.40,
+                ..Attack::PLAIN
             },
         ];
         Self {
             attacks: &JAWS,
-            girth: 0.07,
             parry: Parry::NONE,
         }
     }
@@ -258,46 +352,239 @@ impl Weapon {
         const HORNS: [Attack; 2] = [
             Attack {
                 clip: Clip::Gore,
-                unstoppable: false,
                 stamina: 15.0,
                 rates: &[(0.40, 0.75), (0.66, 1.0), (9.0, 0.7)],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.13)],
                 cuts: &[Cut {
                     from: 0.45,
                     to: 0.65,
-                    damage: 24.0,
-                    weight: 0.8,
-                    push: 8.0,
-                    heavy: false,
+                    force: Force::new(24.0, 0.8, 8.0, false),
                 }],
-                step_in: 0.0,
                 chain_at: 0.95,
                 next: Weapon::GORE,
                 recover_at: 0.95,
                 free_at: 0.95,
+                ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::Charge,
                 unstoppable: true,
                 stamina: 35.0,
                 rates: &[(0.60, 0.7), (2.35, 1.6), (9.0, 0.9)],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.13)],
                 cuts: &[Cut {
                     from: 0.66,
                     to: 2.50,
-                    damage: 36.0,
-                    weight: 1.0,
-                    push: 11.0,
-                    heavy: true,
+                    force: Force::new(36.0, 1.0, 11.0, true),
                 }],
-                step_in: 0.0,
                 chain_at: 3.10,
                 next: Weapon::GORE,
                 recover_at: 3.0,
                 free_at: 3.0,
+                ..Attack::PLAIN
             },
         ];
         Self {
             attacks: &HORNS,
-            girth: 0.13,
+            parry: Parry::NONE,
+        }
+    }
+
+    /// Drops out of the air mouth first.
+    pub const SWOOP: usize = 0;
+    /// Spins past with its wings out.
+    pub const WING: usize = 1;
+
+    /// A bat's teeth and wings.
+    pub fn bat_wings() -> Self {
+        const BAT: [Attack; 2] = [
+            Attack {
+                clip: Clip::Swoop,
+                stamina: 20.0,
+                rates: &[(0.16, 0.42), (0.60, 0.95), (9.0, 1.1)],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.16)],
+                cuts: &[Cut {
+                    from: 0.23,
+                    to: 0.50,
+                    force: Force::new(14.0, 0.5, 4.0, false),
+                }],
+                chain_at: 1.20,
+                recover_at: 1.10,
+                free_at: 1.10,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::WingSlash,
+                stamina: 20.0,
+                rates: &[(0.20, 0.36), (0.58, 0.75), (9.0, 0.8)],
+                edges: &[
+                    (Joint::ElbowL, Joint::HandL, 0.10),
+                    (Joint::ElbowR, Joint::HandR, 0.10),
+                ],
+                cuts: &[Cut {
+                    from: 0.24,
+                    to: 0.58,
+                    force: Force::new(18.0, 0.6, 6.0, false),
+                }],
+                chain_at: 0.86,
+                recover_at: 0.80,
+                free_at: 0.80,
+                ..Attack::PLAIN
+            },
+        ];
+        Self {
+            attacks: &BAT,
+            parry: Parry::NONE,
+        }
+    }
+
+    /// Both front legs, driven into the ground.
+    pub const LEGS: usize = 0;
+    /// A high spring that comes down legs first.
+    pub const POUNCE: usize = 1;
+
+    /// A spider's.
+    pub fn spider_legs() -> Self {
+        const LEGS: &[Edge] = &[
+            (Joint::ElbowL, Joint::HandL, 0.07),
+            (Joint::ElbowR, Joint::HandR, 0.07),
+        ];
+        const SPIDER: [Attack; 2] = [
+            Attack {
+                clip: Clip::LegStab,
+                stamina: 15.0,
+                rates: &[(0.30, 0.50), (0.47, 0.8), (9.0, 0.7)],
+                edges: LEGS,
+                cuts: &[Cut {
+                    from: 0.32,
+                    to: 0.47,
+                    force: Force::new(28.0, 0.7, 6.0, false),
+                }],
+                chain_at: 0.62,
+                next: Weapon::LEGS,
+                recover_at: 0.72,
+                free_at: 0.72,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::Pounce,
+                unstoppable: true,
+                stamina: 35.0,
+                rates: &[(0.46, 0.62), (1.10, 0.95), (9.0, 0.9)],
+                edges: &[
+                    (Joint::ElbowL, Joint::HandL, 0.07),
+                    (Joint::ElbowR, Joint::HandR, 0.07),
+                    (Joint::Neck, Joint::Tip, 0.26),
+                ],
+                cuts: &[Cut {
+                    from: 0.80,
+                    to: 1.12,
+                    force: Force::new(42.0, 1.0, 10.0, true),
+                }],
+                chain_at: 1.65,
+                next: Weapon::LEGS,
+                recover_at: 1.60,
+                free_at: 1.60,
+                ..Attack::PLAIN
+            },
+        ];
+        Self {
+            attacks: &SPIDER,
+            parry: Parry::NONE,
+        }
+    }
+
+    /// Rears up and snaps down at whoever stands in front, over the head of
+    /// anyone right under it.
+    pub const SNAP: usize = 0;
+    /// Two beats of wind, low damage but hard to stand up to.
+    pub const GUST: usize = 2;
+    /// Climbs away, then falls feet first a long way ahead.
+    pub const DIVE: usize = 3;
+
+    /// All that a dragon has. `WING` works for it as for a bat.
+    pub fn dragon() -> Self {
+        const WIND: Wave = Wave {
+            kind: WaveKind::Wind,
+            ends: (Vec2::new(-1.6, 1.0), Vec2::new(1.6, 1.0)),
+            girth: 0.9,
+            start: 2.0,
+            speed: 15.0,
+            range: 14.0,
+            spread: 0.28,
+            force: Force::new(8.0, 0.6, 22.0, false),
+        };
+        const DRAGON: [Attack; 4] = [
+            Attack {
+                clip: Clip::Bite,
+                unstoppable: true,
+                stamina: 15.0,
+                rates: &[(0.33, 0.42), (0.58, 0.9), (9.0, 0.7)],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.42)],
+                cuts: &[Cut {
+                    from: 0.36,
+                    to: 0.56,
+                    force: Force::new(80.0, 1.0, 9.0, true),
+                }],
+                chain_at: 1.05,
+                recover_at: 1.0,
+                free_at: 1.0,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::WingSlash,
+                unstoppable: true,
+                stamina: 20.0,
+                rates: &[(0.21, 0.26), (0.60, 0.62), (9.0, 0.55)],
+                edges: &[
+                    (Joint::ElbowL, Joint::HandL, 0.26),
+                    (Joint::ElbowR, Joint::HandR, 0.26),
+                    (Joint::TailMid, Joint::TailTip, 0.22),
+                ],
+                cuts: &[Cut {
+                    from: 0.25,
+                    to: 0.60,
+                    force: Force::new(70.0, 1.0, 12.0, true),
+                }],
+                chain_at: 0.86,
+                recover_at: 0.84,
+                free_at: 0.84,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::WingGust,
+                unstoppable: true,
+                stamina: 25.0,
+                rates: &[(0.62, 0.75), (9.0, 0.95)],
+                throws: &[(0.78, WIND), (1.32, WIND)],
+                chain_at: 2.0,
+                recover_at: 1.9,
+                free_at: 1.9,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::Dive,
+                unstoppable: true,
+                stamina: 35.0,
+                rates: &[(1.16, 0.9), (1.70, 0.85), (9.0, 1.0)],
+                edges: &[
+                    (Joint::KneeL, Joint::ToeL, 0.30),
+                    (Joint::KneeR, Joint::ToeR, 0.30),
+                    (Joint::Hips, Joint::Chest, 0.80),
+                ],
+                cuts: &[Cut {
+                    from: 1.34,
+                    to: 1.74,
+                    force: Force::new(90.0, 1.0, 13.0, true),
+                }],
+                chain_at: 2.9,
+                recover_at: 2.7,
+                free_at: 2.7,
+                ..Attack::PLAIN
+            },
+        ];
+        Self {
+            attacks: &DRAGON,
             parry: Parry::NONE,
         }
     }

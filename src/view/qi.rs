@@ -20,6 +20,9 @@ struct QiLook {
     mesh: Handle<Mesh>,
     wolf: Colours,
     bull: Colours,
+    bat: Colours,
+    spider: Colours,
+    dragon: Colours,
 }
 
 struct Colours {
@@ -36,6 +39,9 @@ impl QiLook {
             Species::Human => None,
             Species::Wolf => Some(&self.wolf),
             Species::Bull => Some(&self.bull),
+            Species::Bat => Some(&self.bat),
+            Species::Spider => Some(&self.spider),
+            Species::Dragon => Some(&self.dragon),
         }
     }
 }
@@ -68,10 +74,25 @@ fn prepare(
         LinearRgba::rgb(1.0, 0.12, 0.05),
         Color::srgb(0.16, 0.05, 0.05),
     );
+    let bat = colours(
+        LinearRgba::rgb(0.55, 0.20, 1.0),
+        Color::srgb(0.13, 0.08, 0.20),
+    );
+    let spider = colours(
+        LinearRgba::rgb(0.25, 1.0, 0.10),
+        Color::srgb(0.07, 0.12, 0.06),
+    );
+    let dragon = colours(
+        LinearRgba::rgb(1.0, 0.50, 0.08),
+        Color::srgb(0.30, 0.04, 0.03),
+    );
     commands.insert_resource(QiLook {
         mesh: meshes.add(Sphere::new(1.0).mesh().uv(10, 6)),
         wolf,
         bull,
+        bat,
+        spider,
+        dragon,
     });
 }
 
@@ -113,6 +134,11 @@ fn possess(
             material.0 = materials.add(dark);
         }
     }
+    let (range, place) = match species {
+        Species::Dragon => (11.0, Vec3::new(0.0, 3.2, -2.6)),
+        Species::Spider => (5.0, Vec3::new(0.0, 1.1, -0.9)),
+        _ => (5.0, Vec3::new(0.0, 1.5, -1.2)),
+    };
     commands
         .entity(beast)
         .insert(Breath::default())
@@ -121,10 +147,10 @@ fn possess(
             Glow,
             PointLight {
                 color: colours.light,
-                range: 5.0,
+                range,
                 ..default()
             },
-            Transform::from_xyz(0.0, 1.5, -1.2),
+            Transform::from_translation(place),
         ));
 }
 
@@ -204,15 +230,15 @@ fn breathe(
             // Golden-angle steps look random without needing to be.
             let around = Vec2::from_angle(count as f32 * 2.4);
             let from = pose.at(SOURCES[count as usize % SOURCES.len()], 1.0);
-            let spread = if *species == Species::Bull {
-                0.34
-            } else {
-                0.17
+            let (spread, large) = match species {
+                Species::Dragon => (0.75, 2.6),
+                Species::Bull | Species::Spider => (0.34, 1.0),
+                _ => (0.17, 1.0),
             };
             commands.spawn((
                 Wisp {
                     age: 0.0,
-                    size: 0.022 + 0.012 * around.x,
+                    size: (0.022 + 0.012 * around.x) * large,
                     velocity: Vec3::new(around.y * 0.15, 0.75 + 0.25 * around.x, around.x * 0.15),
                 },
                 Mesh3d(look.mesh.clone()),

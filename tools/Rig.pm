@@ -3,7 +3,7 @@ package Rig;
 use strict; use warnings;
 use JSON::PP;
 use Exporter 'import';
-our @EXPORT=qw(load acc clip qn qm qi qv qa add samp locals globals between mix smooth);
+our @EXPORT=qw(load acc clip qn qm qi qv qa add samp locals globals between mix smooth aim turned covered);
 sub load{ my $p=shift; local $/; open my $f,'<:raw',$p or die "$p: $!"; my $s=<$f>; my($g,$b); if($p=~/glb$/){ my $l=unpack 'V',substr $s,12,4; $g=decode_json(substr $s,20,$l); $b=substr $s,28+$l }else{ $g=decode_json($s); (my $q=$p)=~s/gltf$/bin/; open my $h,'<:raw',$q; $b=<$h> }
  my $m={g=>$g,b=>$b}; my $n=$g->{nodes}; $m->{par}=[(undef)x@$n]; for my $i(0..$#$n){ $m->{par}[$_]=$i for @{$n->[$i]{children}||[]}; $m->{id}{$n->[$i]{name}}=$i } 
  my @o; my @st=grep{!defined $m->{par}[$_]}0..$#$n; while(@st){my $i=shift @st;push @o,$i;push @st,@{$n->[$i]{children}||[]}} $m->{order}=\@o; $m }
@@ -20,5 +20,12 @@ sub locals{ my($m,$c,$t)=@_; my(@r,@p); my $n=$m->{g}{nodes}; for my $i(0..$#$n)
 sub globals{ my($m,$r,$p)=@_; my(@R,@P); for my $i(@{$m->{order}}){ my $q=$m->{par}[$i]; if(defined $q){ $R[$i]=qm($R[$q],$r->[$i]); $P[$i]=add($P[$q],qv($R[$q],$p->[$i])) }else{ $R[$i]=$r->[$i];$P[$i]=$p->[$i] } } (\@R,\@P) }
 sub between{ my($a,$b,$t)=@_; my $d=0; $d+=$a->[$_]*$b->[$_] for 0..3; my $s=$d<0?-1:1; $d*=$s; my($x,$y)=(1-$t,$t); if($d<0.9995){ my $w=atan2(sqrt(1-$d*$d),$d); ($x,$y)=(sin($x*$w)/sin($w),sin($y*$w)/sin($w)) } my @q=map{$x*$a->[$_]+$y*$s*$b->[$_]}0..3; my $l=0; $l+=$_*$_ for @q; $l=sqrt $l; [map{$_/$l}@q] }
 sub mix{ my($a,$b,$t)=@_; [map{$a->[$_]*(1-$t)+$b->[$_]*$t}0..$#$a] }
+# Turns bone $i, in place, by a part $w of what it takes to bring direction $from onto $to.
+sub aim{ my($m,$r,$p,$i,$from,$to,$w)=@_; my($f,$t)=map{ my $v=$_; my $l=sqrt($v->[0]**2+$v->[1]**2+$v->[2]**2); [map{$_/$l}@$v] }$from,$to; my $d=$f->[0]*$t->[0]+$f->[1]*$t->[1]+$f->[2]*$t->[2]; return if $w<=0 || $d<-0.999;
+ my $q=between([0,0,0,1],qn([$f->[1]*$t->[2]-$f->[2]*$t->[1],$f->[2]*$t->[0]-$f->[0]*$t->[2],$f->[0]*$t->[1]-$f->[1]*$t->[0],1+$d]),$w); turned($m,$r,$p,$i,$q) }
+# Turns bone $i, in place, by $q as seen from outside.
+sub turned{ my($m,$r,$p,$i,$q)=@_; my($R)=globals($m,$r,$p); my $up=$R->[$m->{par}[$i]]; $r->[$i]=qm(qm(qi($up),qm($q,$up)),$r->[$i]) }
+# Metres covered by time $t: speeding up to $v from $a to $b, stopping from $c to $d.
+sub covered{ my($v,$a,$b,$c,$d,$t)=@_; return 0 if $t<=$a; my $s=0; my $u=$t<$b?$t:$b; $s+=($u-$a)**2/(2*($b-$a)); return $v*$s if $t<=$b; $u=$t<$c?$t:$c; $s+=$u-$b; return $v*$s if $t<=$c; $u=$t<$d?$t:$d; my $x=($u-$c)/($d-$c); $v*($s+($d-$c)*($x-$x*$x/2)) }
 sub smooth{ my($a,$b,$t)=@_; my $x=($t-$a)/($b-$a); $x=0 if $x<0; $x=1 if $x>1; $x*$x*(3-2*$x) }
 1;

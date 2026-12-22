@@ -6,7 +6,7 @@ use std::f32::consts::PI;
 use avian3d::prelude::{Collider, RigidBody, Rotation};
 use bevy::prelude::*;
 
-use super::{Bystander, Player, Position, Revives, Weapon};
+use super::{Bystander, Player, Position, Revives, Sparring, Tempo, Weapon, hunting};
 
 /// The floor: a rectangle centred on the origin with its surface at `y = 0`.
 /// Nobody can leave it.
@@ -19,7 +19,7 @@ pub struct Platform {
 impl Default for Platform {
     fn default() -> Self {
         Self {
-            half_extents: Vec2::splat(12.0),
+            half_extents: Vec2::splat(20.0),
         }
     }
 }
@@ -86,6 +86,11 @@ pub struct Level {
     pub solids: Vec<Solid>,
     /// Where bystanders stand.
     pub bystanders: Vec<Vec3>,
+    /// Where armed training partners stand.
+    pub partners: Vec<Vec3>,
+    /// Where qi beasts have their lairs.
+    pub wolves: Vec<Vec3>,
+    pub bulls: Vec<Vec3>,
 }
 
 impl Level {
@@ -93,6 +98,9 @@ impl Level {
         Self {
             solids: Vec::new(),
             bystanders: Vec::new(),
+            partners: Vec::new(),
+            wolves: Vec::new(),
+            bulls: Vec::new(),
         }
     }
 }
@@ -112,7 +120,10 @@ impl Default for Level {
                 Solid::block(Vec2::new(5.0, 4.0), Vec3::new(6.0, 2.2, 0.4)),
                 Solid::block(Vec2::new(7.8, 1.8), Vec3::new(0.4, 2.2, 4.0)),
             ],
-            bystanders: vec![Vec3::new(-3.0, 0.0, 3.0)],
+            bystanders: vec![Vec3::new(2.0, 0.0, 7.0)],
+            partners: vec![Vec3::new(-3.0, 0.0, 3.0)],
+            wolves: vec![Vec3::new(-13.0, 0.0, 11.0)],
+            bulls: vec![Vec3::new(13.0, 0.0, 13.0)],
         }
     }
 }
@@ -142,16 +153,37 @@ pub(super) fn spawn_level(mut commands: Commands, platform: Res<Platform>, level
         ));
     }
 
-    commands.spawn((Player, Weapon::sword(), Name::new("Player")));
+    let standing_after = |after, place| (Position(place), Revives { after, home: place });
+    let standing = |place| standing_after(4.0, place);
+    // Long enough to walk away from a beast that was beaten.
+    let lurking = |place| standing_after(12.0, place);
+    commands.spawn((
+        Player,
+        Weapon::sword(),
+        standing(Vec3::ZERO),
+        Name::new("Player"),
+    ));
     for &place in &level.bystanders {
         commands.spawn((
             Bystander::default(),
-            Position(place),
-            Revives {
-                after: 4.0,
-                home: place,
-            },
+            standing(place),
             Name::new("Bystander"),
         ));
+    }
+    for &place in &level.partners {
+        commands.spawn((
+            Sparring::default(),
+            Weapon::sword(),
+            // Slow enough to read and answer.
+            Tempo(0.7),
+            standing(place),
+            Name::new("Training partner"),
+        ));
+    }
+    for &place in &level.wolves {
+        commands.spawn((hunting::wolf(), lurking(place), Name::new("Qi wolf")));
+    }
+    for &place in &level.bulls {
+        commands.spawn((hunting::bull(), lurking(place), Name::new("Qi bull")));
     }
 }

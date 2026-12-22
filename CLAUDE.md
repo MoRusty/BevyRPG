@@ -17,7 +17,7 @@ One crate: a thin `main.rs` over a library. Each module exposes one plugin and k
 | `sim` | Game state, rules, combat and collision (Avian), in `FixedUpdate` | nothing else in the crate |
 | `input` | Raw devices -> named actions, in `PreUpdate` after `InputSystems` | nothing else in the crate |
 | `camera` | Camera modes and rigs | `input`, `sim` (read only) |
-| `player_control` | Actions + camera -> `MoveIntent`, `LookIntent`, `AttackIntent` | `input`, `camera`, `sim` |
+| `player_control` | Actions + camera -> `MoveIntent`, `LookIntent`, `ActionIntent`, `DuckIntent` | `input`, `camera`, `sim` |
 | `view` | Meshes, materials, lights, interpolated `Transform`s | `sim` (read only) |
 | `hud` | Health and stamina bars | `sim` (read only) |
 
@@ -26,7 +26,10 @@ Rules:
 - `sim` never uses meshes, materials, cameras, windows or raw input. It must run under a headless `App`.
 - `sim` owns `Position` (the feet); Avian's `Position` is a collider's centre and stays inside `sim`. `view` derives `Transform` from it. Never write gameplay state from `view`.
 - Only `input` reads `ButtonInput`, mouse or gamepad state.
-- Everyone shares one set of combat rules; never special-case the player in them. Animations follow the timings in `sim`, not the other way round.
+- A cut's `weight` drives its freeze, recoil, sparks and camera kick; tune that before adding special cases.
+- Everyone shares one set of combat rules; never special-case the player in them. `sim` decides what plays and when (`Motion`); `view` only shows it.
+- Nobody is ever invulnerable. A blow lands if the blade touches the body, so dodging means not being there. Joint and blade positions come from `poses.txt`; after changing a clip, re-run `tools/bake_animations.pl` (people) or `tools/bake_beasts.pl`.
+- Kinds of body differ only in data: `Species::anatomy` (limbs, gait, weight), a `Weapon` (jaws and horns too) and, in `view`, a `Look`. A beast's joints reuse the human names.
 - Outside code changes `sim` through intent components or messages, not by editing its state.
 - Frame input is not fixed-tick input: never read `just_pressed` or mouse deltas in `FixedUpdate`.
 

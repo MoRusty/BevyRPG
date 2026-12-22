@@ -2,6 +2,8 @@
 
 mod character;
 mod impact;
+mod qi;
+mod trail;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -23,10 +25,10 @@ impl Plugin for ViewPlugin {
                 brightness: 300.0,
                 ..default()
             })
-            .add_plugins((character::plugin, impact::plugin))
+            .add_plugins((character::plugin, impact::plugin, qi::plugin, trail::plugin))
             .add_observer(draw_solid)
             .add_systems(Startup, (spawn_light, spawn_platform))
-            .add_systems(Update, place_bodies);
+            .add_systems(Update, (place_bodies, impact::shudder).chain());
     }
 }
 

@@ -29,7 +29,9 @@ impl Plugin for CameraPlugin {
             .add_systems(
                 Update,
                 (
-                    tactical::update.run_if(in_state(CameraMode::Tactical)),
+                    (tactical::jolt, tactical::update)
+                        .chain()
+                        .run_if(in_state(CameraMode::Tactical)),
                     free::update.run_if(in_state(CameraMode::Free)),
                     capture_cursor,
                 ),

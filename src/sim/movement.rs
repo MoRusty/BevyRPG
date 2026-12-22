@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::{Commitment, Facing, Footwork, PreviousFacing, PreviousTwist, Twist};
+use super::{Commitment, Crouch, Facing, Footwork, PreviousFacing, PreviousTwist, Twist};
 
 /// Where the character's feet are. This is the authoritative position.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
@@ -46,6 +46,8 @@ pub struct Handling {
     pub braking: f32,
     /// Fraction of top speed when walking backwards.
     pub backward_speed: f32,
+    /// Fraction of top speed when fully ducked.
+    pub crouched_speed: f32,
     /// Metres per second gained or lost each second when an action such as a
     /// lunge takes over.
     pub commitment: f32,
@@ -57,6 +59,7 @@ impl Default for Handling {
             acceleration: 25.0,
             braking: 35.0,
             backward_speed: 0.6,
+            crouched_speed: 0.32,
             commitment: 80.0,
         }
     }
@@ -68,6 +71,19 @@ pub struct Body {
     pub radius: f32,
     /// Full height, including the rounded ends.
     pub height: f32,
+    /// What a four-legged body has besides.
+    pub trunk: Option<Trunk>,
+}
+
+/// A capsule lying along a body, in metres.
+#[derive(Clone, Copy, Debug)]
+pub struct Trunk {
+    pub radius: f32,
+    /// How high its middle is above the feet.
+    pub height: f32,
+    /// How far it reaches in front of the feet and behind them.
+    pub front: f32,
+    pub back: f32,
 }
 
 impl Body {
@@ -82,6 +98,7 @@ impl Default for Body {
         Self {
             radius: 0.4,
             height: 1.8,
+            trunk: None,
         }
     }
 }
@@ -114,9 +131,10 @@ pub(super) fn accelerate(
         &Handling,
         &Footwork,
         &Commitment,
+        &Crouch,
     )>,
 ) {
-    for (mut velocity, intent, speed, handling, footwork, commitment) in &mut movers {
+    for (mut velocity, intent, speed, handling, footwork, commitment, crouch) in &mut movers {
         if let Some(drive) = commitment.0 {
             velocity.0 = velocity
                 .0
@@ -126,7 +144,7 @@ pub(super) fn accelerate(
         let top_speed = match footwork {
             Footwork::Backward => speed.0 * handling.backward_speed,
             _ => speed.0,
-        };
+        } * 1.0_f32.lerp(handling.crouched_speed, crouch.0);
         let wanted = intent.0.clamp_length_max(1.0) * top_speed;
         let slowing = wanted == Vec2::ZERO || wanted.dot(velocity.0) < 0.0;
         let rate = if slowing {

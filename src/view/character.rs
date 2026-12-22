@@ -1,5 +1,6 @@
-//! The animated character model: blends movement clips to match the real
-//! speed, then bends the spine, neck and head towards the look direction.
+//! The animated character model. Plays what the simulation says each body is
+//! doing, then bends the spine, neck and head towards the look direction and
+//! away from blows.
 
 use std::f32::consts::PI;
 
@@ -9,139 +10,177 @@ use bevy::{
 };
 
 use crate::sim::{
-    Action, Character, Facing, HitPause, Player, PreviousFacing, PreviousTwist, Twist, Velocity,
-    Weapon,
+    Character, Clip, Facing, GAITS, LAYERS, Library, Motion, Play, Player, PreviousMotion,
+    PreviousTwist, Recoil, Species, Twist, Weapon,
 };
 
 const MODEL: &str = "characters/mannequin/AnimationLibrary_Godot_Standard.gltf";
 
-/// Positions of the clips within `MODEL`.
-const IDLE: usize = 9;
-const WALK: usize = 45;
-const JOG: usize = 13;
-const GUARD: usize = 43;
-const SWING: usize = 41;
-const HURT: usize = 7;
-const FALL: usize = 4;
+const SWORD_CLIPS: &str = "characters/mannequin/sword.gltf";
 
-/// How much of the look turn each bone takes, from the hips up. Adds up to 1.
-const TWIST_SHARES: [(&str, f32); 5] = [
-    ("DEF-spine.001", 0.12),
-    ("DEF-spine.002", 0.16),
-    ("DEF-spine.003", 0.20),
-    ("DEF-neck", 0.24),
-    ("DEF-head", 0.28),
+/// The file a human clip is in, and its place there.
+fn source(clip: Clip) -> Option<(&'static str, usize)> {
+    Some(match clip {
+        Clip::Idle => (MODEL, 9),
+        Clip::Guard => (MODEL, 43),
+        Clip::Walk => (MODEL, 45),
+        Clip::Jog => (MODEL, 13),
+        Clip::Crouch => (MODEL, 2),
+        Clip::CrouchWalk => (MODEL, 1),
+        Clip::Jump => (MODEL, 16),
+        Clip::Land => (MODEL, 14),
+        Clip::Roll => (MODEL, 28),
+        Clip::HurtChest => (MODEL, 7),
+        Clip::HurtHead => (MODEL, 8),
+        Clip::Fall => (MODEL, 4),
+        Clip::SlashRising => (SWORD_CLIPS, 0),
+        Clip::SlashLevel => (SWORD_CLIPS, 1),
+        Clip::SlashLow => (SWORD_CLIPS, 2),
+        Clip::SlashFinish => (SWORD_CLIPS, 3),
+        Clip::Parry => (SWORD_CLIPS, 4),
+        Clip::Reel => (SWORD_CLIPS, 5),
+        Clip::Knockback => (SWORD_CLIPS, 6),
+        Clip::Bite | Clip::Lunge | Clip::Gore | Clip::Charge => return None,
+    })
+}
+
+/// The clips in a beast's file, in order.
+const BEAST_CLIPS: [Clip; 11] = [
+    Clip::Idle,
+    Clip::Walk,
+    Clip::Jog,
+    Clip::HurtChest,
+    Clip::HurtHead,
+    Clip::Reel,
+    Clip::Knockback,
+    Clip::Fall,
+    Clip::Guard,
+    Clip::Jump,
+    Clip::Land,
 ];
 
+/// How to show one species.
+struct Look {
+    model: &'static str,
+    head: &'static str,
+    /// How much of the look turn each bone takes, up to the head. Adds up to
+    /// 1. The simulation bends bodies by the same amounts.
+    twist: &'static [(&'static str, f32)],
+    /// Its own clips, after those that every beast has.
+    attacks: &'static [Clip],
+}
+
+const HUMAN: Look = Look {
+    model: MODEL,
+    head: "DEF-head",
+    twist: &[
+        ("DEF-spine.001", 0.12),
+        ("DEF-spine.002", 0.16),
+        ("DEF-spine.003", 0.20),
+        ("DEF-neck", 0.24),
+        ("DEF-head", 0.28),
+    ],
+    attacks: &[],
+};
+
+const WOLF: Look = Look {
+    model: "characters/wolf/wolf.glb",
+    head: "Head",
+    twist: &[("Neck1", 0.5), ("Head", 0.5)],
+    attacks: &[Clip::Bite, Clip::Lunge],
+};
+
+const BULL: Look = Look {
+    model: "characters/bull/bull.glb",
+    attacks: &[Clip::Gore, Clip::Charge],
+    ..WOLF
+};
+
+fn look(species: Species) -> &'static Look {
+    match species {
+        Species::Human => &HUMAN,
+        Species::Wolf => &WOLF,
+        Species::Bull => &BULL,
+    }
+}
+
+impl Look {
+    /// Where each of its clips is: the file, and the place in it.
+    fn clips(&self) -> Vec<(Clip, &'static str, usize)> {
+        if self.attacks.is_empty() {
+            return Clip::ALL
+                .into_iter()
+                .filter_map(|clip| source(clip).map(|(file, index)| (clip, file, index)))
+                .collect();
+        }
+        BEAST_CLIPS
+            .iter()
+            .chain(self.attacks)
+            .enumerate()
+            .map(|(index, &clip)| (clip, self.model, index))
+            .collect()
+    }
+}
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<GaitSettings>()
-        .add_observer(dress_character)
+    app.add_observer(dress_character)
         .add_observer(rig_model)
         .add_observer(tint_others)
         .add_observer(arm_model)
-        .add_systems(Update, (animate_gait, animate_action).chain())
+        .add_systems(Update, play_motion)
         .add_systems(
             PostUpdate,
-            twist_to_look
+            bend_spine
                 .after(AnimationSystems)
                 .before(TransformSystems::Propagate),
         );
 }
 
-/// Measured from the clips: the ground speed at which the planted foot stays
-/// put, and the length of one full cycle of two steps.
-#[derive(Resource, Clone, Debug)]
-struct GaitSettings {
-    walk_speed: f32,
-    walk_seconds: f32,
-    jog_speed: f32,
-    jog_seconds: f32,
-    /// Stepping speed, in metres per second, for each radian per second of
-    /// turning on the spot.
-    turn_stepping: f32,
-    /// Higher values change gait sooner.
-    smoothing: f32,
-}
-
-impl Default for GaitSettings {
-    fn default() -> Self {
-        Self {
-            walk_speed: 1.07,
-            walk_seconds: 1.333,
-            jog_speed: 5.72,
-            jog_seconds: 0.917,
-            turn_stepping: 0.1,
-            smoothing: 20.0,
-        }
-    }
-}
-
-/// How to show one moment of movement.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Gait {
-    idle: f32,
-    walk: f32,
-    jog: f32,
-    /// Step cycles per second. Negative when moving backwards.
-    cadence: f32,
-}
-
-impl GaitSettings {
-    /// `speed` is negative when moving backwards.
-    fn gait(&self, speed: f32) -> Gait {
-        let pace = speed.abs();
-        let moving = (pace / self.walk_speed).min(1.0);
-        let jog = ((pace - self.walk_speed) / (self.jog_speed - self.walk_speed)).clamp(0.0, 1.0);
-        // Above jogging speed the legs simply go faster.
-        let hurry = (pace / self.jog_speed).max(1.0);
-        let cadence = (1.0 / self.walk_seconds).lerp(1.0 / self.jog_seconds, jog) * hurry;
-        Gait {
-            idle: 1.0 - moving,
-            walk: moving * (1.0 - jog),
-            jog,
-            cadence: cadence.copysign(speed),
-        }
-    }
-}
-
-/// A model that is still loading, and the character it belongs to.
 #[derive(Component)]
 struct ModelOf(Entity);
+
+/// Tells whose model was loaded.
+#[derive(SystemParam)]
+pub(super) struct Owners<'w, 's> {
+    models: Query<'w, 's, &'static ModelOf>,
+    species: Query<'w, 's, &'static Species>,
+}
+
+impl Owners<'_, '_> {
+    pub fn of(&self, model: Entity) -> Option<(Entity, Species)> {
+        let &ModelOf(character) = self.models.get(model).ok()?;
+        let species = self.species.get(character).copied().unwrap_or_default();
+        Some((character, species))
+    }
+}
 
 /// A loaded model, ready to animate.
 #[derive(Component)]
 struct Rig {
     character: Entity,
     animator: Entity,
-    idle: AnimationNodeIndex,
-    walk: AnimationNodeIndex,
-    jog: AnimationNodeIndex,
-    /// Idle with a weapon in hand.
-    guard: AnimationNodeIndex,
-    swing: AnimationNodeIndex,
-    hurt: AnimationNodeIndex,
-    fall: AnimationNodeIndex,
-    /// The action clip showing, or fading out, and how strongly.
-    action: Option<AnimationNodeIndex>,
-    action_weight: f32,
+    /// The same clip can be fading out and starting afresh at once, so each has
+    /// a node for every part of `Motion` that could play it.
+    nodes: Vec<(usize, Clip, AnimationNodeIndex)>,
     /// Every joint from the model's top down to the head, with its share of
     /// the twist.
     spine: Vec<(Entity, f32)>,
-    /// Smoothed ground speed; negative is backwards.
-    speed: f32,
-    /// Progress through the step cycle, from 0 to 1.
-    phase: f32,
 }
 
-fn dress_character(added: On<Add<Character>>, assets: Res<AssetServer>, mut commands: Commands) {
+fn dress_character(
+    added: On<Add<Character>>,
+    species: Query<&Species>,
+    assets: Res<AssetServer>,
+    mut commands: Commands,
+) {
     let character = added.event().entity;
+    let model = look(species.get(character).copied().unwrap_or_default()).model;
     commands
         .entity(character)
         .insert((Transform::default(), Visibility::default()))
         .with_child((
             Name::new("Model"),
             ModelOf(character),
-            WorldAssetRoot(assets.load(format!("{MODEL}#Scene0"))),
+            WorldAssetRoot(assets.load(format!("{model}#Scene0"))),
             // The model looks along +Z, our characters along -Z.
             Transform::from_rotation(Quat::from_rotation_y(PI)),
         ));
@@ -157,7 +196,7 @@ struct ModelTree<'w, 's> {
 
 fn rig_model(
     ready: On<WorldInstanceReady>,
-    models: Query<&ModelOf>,
+    owners: Owners,
     tree: ModelTree,
     mut players: Query<&mut AnimationPlayer>,
     assets: Res<AssetServer>,
@@ -165,18 +204,19 @@ fn rig_model(
     mut commands: Commands,
 ) {
     let model = ready.event().entity;
-    let Ok(&ModelOf(character)) = models.get(model) else {
+    let Some((character, species)) = owners.of(model) else {
         return;
     };
+    let look = look(species);
     let named = |entity: Entity| tree.names.get(entity).map_or("", Name::as_str);
     let mut parts = tree.children.iter_descendants(model);
     let (Some(animator), Some(head)) = (
         parts.find(|&part| players.contains(part)),
         tree.children
             .iter_descendants(model)
-            .find(|&part| named(part) == "DEF-head"),
+            .find(|&part| named(part) == look.head),
     ) else {
-        error!("{MODEL} has no animation player or head bone");
+        error!("{} has no animation player or head bone", look.model);
         return;
     };
 
@@ -187,7 +227,8 @@ fn rig_model(
                 .take_while(|&joint| joint != model),
         )
         .map(|joint| {
-            let share = TWIST_SHARES
+            let share = look
+                .twist
                 .iter()
                 .find(|(bone, _)| *bone == named(joint))
                 .map_or(0.0, |(_, share)| *share);
@@ -197,19 +238,25 @@ fn rig_model(
     spine.reverse();
 
     let mut graph = AnimationGraph::new();
-    let mut add_clip = |clip: usize| {
-        let clip = assets.load(format!("{MODEL}#Animation{clip}"));
-        graph.add_clip(clip, 1.0, graph.root)
-    };
-    let (idle, walk, jog) = (add_clip(IDLE), add_clip(WALK), add_clip(JOG));
-    let (guard, swing) = (add_clip(GUARD), add_clip(SWING));
-    let (hurt, fall) = (add_clip(HURT), add_clip(FALL));
+    let mut nodes = Vec::new();
+    for (clip, file, index) in look.clips() {
+        let handle = assets.load(format!("{file}#Animation{index}"));
+        let gait = Motion::default()
+            .gaits
+            .iter()
+            .position(|play| play.clip == clip);
+        let slots = match gait {
+            Some(slot) => slot..slot + 1,
+            None => GAITS..GAITS + LAYERS,
+        };
+        for slot in slots {
+            nodes.push((slot, clip, graph.add_clip(handle.clone(), 1.0, graph.root)));
+        }
+    }
     if let Ok(mut player) = players.get_mut(animator) {
-        player.play(idle).repeat();
-        player.play(guard).repeat().set_weight(0.0);
-        // The rest follow the step cycle or the simulation, not the clock.
-        for clip in [walk, jog, swing, hurt, fall] {
-            player.play(clip).pause().set_weight(0.0);
+        // The simulation keeps the time, not the clock.
+        for &(.., node) in &nodes {
+            player.play(node).pause().set_weight(0.0);
         }
     }
     commands
@@ -218,32 +265,25 @@ fn rig_model(
     commands.entity(model).insert(Rig {
         character,
         animator,
-        idle,
-        walk,
-        jog,
-        guard,
-        swing,
-        hurt,
-        fall,
-        action: None,
-        action_weight: 0.0,
+        nodes,
         spine,
-        speed: 0.0,
-        phase: 0.0,
     });
 }
 
-/// Shifts everyone but the player towards blue, to tell them apart.
+/// Shifts everyone but the player towards blue, to tell people apart.
 fn tint_others(
     ready: On<WorldInstanceReady>,
-    models: Query<&ModelOf>,
+    owners: Owners,
     players: Query<(), With<Player>>,
     children: Query<&Children>,
     mut parts: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let model = ready.event().entity;
-    if !models.get(model).is_ok_and(|of| !players.contains(of.0)) {
+    if !owners
+        .of(model)
+        .is_some_and(|(who, species)| species == Species::Human && !players.contains(who))
+    {
         return;
     }
     for part in children.iter_descendants(model) {
@@ -261,7 +301,7 @@ fn tint_others(
 /// Puts a sword in the right hand of anyone who carries a weapon.
 fn arm_model(
     ready: On<WorldInstanceReady>,
-    models: Query<&ModelOf>,
+    owners: Owners,
     armed: Query<(), With<Weapon>>,
     tree: ModelTree,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -269,7 +309,10 @@ fn arm_model(
     mut commands: Commands,
 ) {
     let model = ready.event().entity;
-    if !models.get(model).is_ok_and(|of| armed.contains(of.0)) {
+    if !owners
+        .of(model)
+        .is_some_and(|(who, species)| species == Species::Human && armed.contains(who))
+    {
         return;
     }
     let Some(hand) = tree.children.iter_descendants(model).find(|&part| {
@@ -301,131 +344,75 @@ fn arm_model(
     }
 }
 
-fn animate_gait(
-    time: Res<Time>,
+/// Shows each body between its last two ticks.
+fn play_motion(
     fixed: Res<Time<Fixed>>,
-    settings: Res<GaitSettings>,
-    characters: Query<(&Velocity, &Facing, &PreviousFacing, Has<Weapon>)>,
-    mut rigs: Query<&mut Rig>,
+    library: Res<Library>,
+    characters: Query<(&Species, &Motion, &PreviousMotion)>,
+    rigs: Query<&Rig>,
     mut players: Query<&mut AnimationPlayer>,
 ) {
-    let dt = time.delta_secs();
-    for mut rig in &mut rigs {
-        let Ok((velocity, facing, previous_facing, armed)) = characters.get(rig.character) else {
+    let part = fixed.overstep_fraction();
+    for rig in &rigs {
+        let Ok((species, motion, previous)) = characters.get(rig.character) else {
             continue;
         };
+        let moves = library.of(*species);
         let Ok(mut player) = players.get_mut(rig.animator) else {
             continue;
         };
-
-        let turn_rate =
-            facing.turned_since(*previous_facing).abs() / fixed.timestep().as_secs_f32();
-        let pace = velocity.0.length().max(turn_rate * settings.turn_stepping);
-        let speed = if velocity.0.dot(facing.direction()) < 0.0 {
-            -pace
-        } else {
-            pace
-        };
-        rig.speed.smooth_nudge(&speed, settings.smoothing, dt);
-
-        let gait = settings.gait(rig.speed);
-        rig.phase = (rig.phase + gait.cadence * dt).rem_euclid(1.0);
-        for (clip, weight, seconds) in [
-            (rig.idle, if armed { 0.0 } else { gait.idle }, None),
-            (rig.guard, if armed { gait.idle } else { 0.0 }, None),
-            (rig.walk, gait.walk, Some(settings.walk_seconds)),
-            (rig.jog, gait.jog, Some(settings.jog_seconds)),
-        ] {
-            let Some(playing) = player.animation_mut(clip) else {
+        let now = playing(motion);
+        let before = playing(&previous.0);
+        for &(slot, clip, node) in &rig.nodes {
+            let Some(animation) = player.animation_mut(node) else {
                 continue;
             };
-            playing.set_weight(weight);
-            if let Some(seconds) = seconds {
-                playing.seek_to(rig.phase * seconds);
-            }
+            let at = |plays: &[Play]| plays.get(slot).filter(|play| play.clip == clip).copied();
+            let (time, weight) = match (at(&before), at(&now)) {
+                (Some(old), Some(new)) => {
+                    // A clip that starts over doesn't rewind through itself.
+                    let restarted = slot >= GAITS && new.time < old.time;
+                    let from = if restarted { new.time } else { old.time };
+                    (from.lerp(new.time, part), old.weight.lerp(new.weight, part))
+                }
+                (None, Some(new)) => (new.time, new.weight * part),
+                (Some(old), None) => (old.time, old.weight * (1.0 - part)),
+                (None, None) => (0.0, 0.0),
+            };
+            let length = moves.length(clip);
+            animation.set_weight(weight).seek_to(if slot < GAITS {
+                time.rem_euclid(length)
+            } else {
+                time.clamp(0.0, length)
+            });
         }
     }
 }
 
-/// Fades between moving about and the current action. The simulation decides
-/// how far along the action is, so what is seen is what hits.
-fn animate_action(
-    time: Res<Time>,
-    fixed: Res<Time<Fixed>>,
-    characters: Query<(&Action, &HitPause)>,
-    mut rigs: Query<&mut Rig>,
-    mut players: Query<&mut AnimationPlayer>,
-) {
-    /// Actions take over quickly and let go gently.
-    const FADE_IN: f32 = 30.0;
-    const FADE_OUT: f32 = 10.0;
-
-    for mut rig in &mut rigs {
-        let Ok((action, pause)) = characters.get(rig.character) else {
-            continue;
-        };
-        let Ok(mut player) = players.get_mut(rig.animator) else {
-            continue;
-        };
-
-        let current = match action {
-            Action::Free => None,
-            Action::Swinging { elapsed, .. } => Some((rig.swing, *elapsed)),
-            Action::Staggered { elapsed, .. } => Some((rig.hurt, *elapsed)),
-            Action::Dead { elapsed, .. } => Some((rig.fall, *elapsed)),
-        };
-        let (target, rate) = if current.is_some() {
-            (1.0, FADE_IN)
+fn playing(motion: &Motion) -> [Play; GAITS + LAYERS] {
+    let layers = motion.layers();
+    std::array::from_fn(|slot| {
+        if slot < GAITS {
+            motion.gaits[slot]
         } else {
-            (0.0, FADE_OUT)
-        };
-        rig.action_weight
-            .smooth_nudge(&target, rate, time.delta_secs());
-
-        if let Some((clip, elapsed)) = current {
-            rig.action = Some(clip);
-            // Between ticks, show the way from the last tick to this one.
-            let behind = if pause.0 > 0.0 {
-                0.0
-            } else {
-                fixed.timestep().as_secs_f32() * (1.0 - fixed.overstep_fraction())
-            };
-            if let Some(playing) = player.animation_mut(clip) {
-                playing.seek_to((elapsed - behind).max(0.0));
-            }
+            layers[slot - GAITS]
         }
-
-        let weight = rig.action_weight;
-        for clip in [rig.idle, rig.guard, rig.walk, rig.jog] {
-            if let Some(playing) = player.animation_mut(clip) {
-                let shown = playing.weight() * (1.0 - weight);
-                playing.set_weight(shown);
-            }
-        }
-        for clip in [rig.swing, rig.hurt, rig.fall] {
-            if let Some(playing) = player.animation_mut(clip) {
-                playing.set_weight(if rig.action == Some(clip) {
-                    weight
-                } else {
-                    0.0
-                });
-            }
-        }
-    }
+    })
 }
 
 /// Runs on top of the finished animation pose, which is rebuilt every frame.
-fn twist_to_look(
+fn bend_spine(
     fixed: Res<Time<Fixed>>,
-    characters: Query<(&Twist, &PreviousTwist)>,
+    characters: Query<(&Twist, &PreviousTwist, &Recoil, &Facing)>,
     rigs: Query<&Rig>,
     mut joints: Query<&mut Transform>,
 ) {
     for rig in &rigs {
-        let Ok((twist, previous)) = characters.get(rig.character) else {
+        let Ok((twist, previous, recoil, facing)) = characters.get(rig.character) else {
             continue;
         };
-        let twist = twist.interpolated(*previous, fixed.overstep_fraction());
+        let part = fixed.overstep_fraction();
+        let bend = Vec3::Y * twist.interpolated(*previous, part) + recoil.turn(*facing, part);
         // The parent joint's rotation within the model.
         let mut parent = Quat::IDENTITY;
         for &(joint, share) in &rig.spine {
@@ -433,8 +420,8 @@ fn twist_to_look(
                 break;
             };
             if share > 0.0 {
-                // Turn about the model's upright axis, whatever way the bone lies.
-                let turn = Quat::from_rotation_y(twist * share);
+                // Turn within the model, whatever way the bone lies.
+                let turn = Quat::from_scaled_axis(bend * share);
                 transform.rotation = parent.inverse() * turn * parent * transform.rotation;
             }
             parent *= transform.rotation;
@@ -448,34 +435,23 @@ mod tests {
 
     #[test]
     fn twist_shares_add_up_to_the_whole_turn() {
-        let total: f32 = TWIST_SHARES.iter().map(|(_, share)| share).sum();
-        assert!((total - 1.0).abs() < 1e-6, "{total}");
+        for look in [HUMAN, WOLF, BULL] {
+            let total: f32 = look.twist.iter().map(|(_, share)| share).sum();
+            assert!((total - 1.0).abs() < 1e-6, "{}: {total}", look.model);
+        }
     }
 
     #[test]
-    fn steps_match_the_ground_speed() {
-        let settings = GaitSettings::default();
-        let walk_stride = settings.walk_speed * settings.walk_seconds;
-        let standing = settings.gait(0.0);
-        assert_eq!(
-            (standing.idle, standing.walk, standing.jog),
-            (1.0, 0.0, 0.0)
-        );
-
-        let walking = settings.gait(settings.walk_speed);
-        assert!((walking.cadence * walk_stride - settings.walk_speed).abs() < 1e-4);
-        assert!((walking.walk - 1.0).abs() < 1e-6);
-
-        let jogging = settings.gait(settings.jog_speed);
-        assert!((jogging.cadence - 1.0 / settings.jog_seconds).abs() < 1e-4);
-        assert!((jogging.jog - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn backing_up_plays_the_steps_in_reverse() {
-        let settings = GaitSettings::default();
-        let (ahead, back) = (settings.gait(3.0), settings.gait(-3.0));
-        assert_eq!(ahead.cadence, -back.cadence);
-        assert_eq!((ahead.walk, ahead.jog), (back.walk, back.jog));
+    fn beasts_clips_are_where_we_look_for_them() {
+        for look in [WOLF, BULL] {
+            let bytes = std::fs::read(format!("assets/{}", look.model)).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let listed = text.split("\"animations\"").nth(1).unwrap();
+            let names: Vec<_> = listed.split("\"name\":\"").skip(1).collect();
+            for (clip, _, index) in look.clips() {
+                let name = format!("{}\"", clip.name());
+                assert!(names[index].starts_with(&name), "{clip:?} {index}");
+            }
+        }
     }
 }

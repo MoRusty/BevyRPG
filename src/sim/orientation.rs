@@ -33,7 +33,7 @@ impl Facing {
         short_turn(previous.0, self.0)
     }
 
-    fn turned_towards(self, target: f32, max_turn: f32) -> Self {
+    pub(super) fn turned_towards(self, target: f32, max_turn: f32) -> Self {
         Self(self.0 + short_turn(self.0, target).clamp(-max_turn, max_turn))
     }
 }
@@ -163,7 +163,8 @@ pub(super) fn orient(
 
         let before = facing.0;
         if let Some(target) = target {
-            *facing = facing.turned_towards(target, agility.turn_speed * dt);
+            let haste = commitment.0.map_or(1.0, |drive| drive.haste);
+            *facing = facing.turned_towards(target, agility.turn_speed * haste * dt);
         }
 
         // Turning the feet doesn't move the head, so take that turn back out.

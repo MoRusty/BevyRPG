@@ -5,7 +5,7 @@ use bevy::{app::RunFixedMainLoopSystems, prelude::*};
 use crate::{
     camera::{CameraMode, TacticalRig},
     input::Actions,
-    sim::{AttackIntent, LookIntent, MoveIntent, Player, Position},
+    sim::{ActionIntent, DuckIntent, LookIntent, Move, MoveIntent, Player, Position},
 };
 
 pub struct PlayerControlPlugin;
@@ -15,7 +15,7 @@ impl Plugin for PlayerControlPlugin {
         // Just ahead of the fixed ticks, so they act on this frame's input.
         app.init_resource::<ControlSettings>().add_systems(
             RunFixedMainLoop,
-            (steer_player, aim_look, queue_attack)
+            (steer_player, aim_look, queue_move)
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         );
     }
@@ -27,8 +27,8 @@ pub struct ControlSettings {
     pub walk_speed: f32,
     /// Metres around the player where the cursor is too close to aim with.
     pub look_dead_zone: f32,
-    /// Seconds an attack pressed too early is remembered for.
-    pub attack_buffer: f32,
+    /// Seconds a move pressed too early is remembered for.
+    pub move_buffer: f32,
 }
 
 impl Default for ControlSettings {
@@ -36,7 +36,7 @@ impl Default for ControlSettings {
         Self {
             walk_speed: 0.3,
             look_dead_zone: 0.5,
-            attack_buffer: 0.3,
+            move_buffer: 0.3,
         }
     }
 }
@@ -93,14 +93,26 @@ fn aim_look(
     }
 }
 
-fn queue_attack(
+fn queue_move(
     settings: Res<ControlSettings>,
     actions: Res<Actions>,
     mode: Res<State<CameraMode>>,
-    mut intent: Single<&mut AttackIntent, With<Player>>,
+    player: Single<(&mut ActionIntent, &mut DuckIntent), With<Player>>,
 ) {
-    if actions.attack && *mode.get() == CameraMode::Tactical {
-        intent.0 = settings.attack_buffer;
+    let (mut intent, mut duck) = player.into_inner();
+    duck.0 = actions.duck && *mode.get() == CameraMode::Tactical;
+    if *mode.get() == CameraMode::Free {
+        return;
+    }
+    // Staying alive comes first when several are pressed at once.
+    let pressed = [
+        (actions.dodge, Move::Dodge),
+        (actions.jump, Move::Jump),
+        (actions.parry, Move::Parry),
+        (actions.attack, Move::Attack),
+    ];
+    if let Some((_, wanted)) = pressed.into_iter().find(|(pressed, _)| *pressed) {
+        *intent = ActionIntent::new(wanted, settings.move_buffer);
     }
 }
 

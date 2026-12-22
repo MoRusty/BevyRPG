@@ -2,12 +2,12 @@
 //! hit; how that affects the character is decided here.
 
 use avian3d::prelude::{
-    Collider, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody,
+    Collider, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, RigidBody, Rotation,
     SpatialQueryFilter,
 };
 use bevy::prelude::*;
 
-use super::{Body, Character, Platform, Position, Velocity};
+use super::{Body, Character, Facing, Platform, Position, Velocity};
 
 /// The gap kept between a body and whatever it touches, in metres.
 const SKIN: f32 = 0.01;
@@ -38,7 +38,7 @@ pub enum Footing {
     /// On walkable ground with this upward normal.
     Ground(Vec3),
     /// In the air or on a slope too steep to stand on, going down at `speed`
-    /// metres per second.
+    /// metres per second. Negative while jumping up.
     Falling { speed: f32 },
     /// Not checked yet.
     #[default]
@@ -48,39 +48,69 @@ pub enum Footing {
 /// Gives each new character a solid body.
 pub(super) fn embody(
     added: On<Add<Character>>,
-    bodies: Query<(&Body, &Position)>,
+    bodies: Query<(&Body, &Position, &Facing)>,
     mut commands: Commands,
 ) {
     let entity = added.event().entity;
-    let Ok((body, position)) = bodies.get(entity) else {
+    let Ok((body, position, facing)) = bodies.get(entity) else {
         return;
     };
-    commands.entity(entity).insert(solid_body(body, *position));
+    commands
+        .entity(entity)
+        .insert(solid_body(body, *position, *facing));
 }
 
 /// What makes a character solid.
-pub(super) fn solid_body(body: &Body, position: Position) -> impl Bundle {
+pub(super) fn solid_body(body: &Body, position: Position, facing: Facing) -> impl Bundle {
+    // Thinner by the skin, so that feet rest exactly on the ground.
+    let upright = Collider::capsule(body.radius - SKIN, body.height - 2.0 * body.radius);
+    let shape = match body.trunk {
+        None => upright,
+        Some(trunk) => {
+            let up = Vec3::Y * (trunk.height - body.height / 2.0);
+            let lying = Collider::capsule_endpoints(
+                trunk.radius,
+                up - Vec3::Z * (trunk.front - trunk.radius),
+                up + Vec3::Z * (trunk.back - trunk.radius),
+            );
+            Collider::compound(vec![
+                (Vec3::ZERO, Quat::IDENTITY, upright),
+                (Vec3::ZERO, Quat::IDENTITY, lying),
+            ])
+        }
+    };
     (
         RigidBody::Kinematic,
-        // Thinner by the skin, so that feet rest exactly on the ground.
-        Collider::capsule(body.radius - SKIN, body.height - 2.0 * body.radius),
+        shape,
         avian3d::prelude::Position(body.centre(position)),
+        Rotation(turned(body, facing)),
     )
 }
+
+/// How a body's shape is turned. An upright one looks the same from all sides.
+fn turned(body: &Body, facing: Facing) -> Quat {
+    match body.trunk {
+        None => Quat::IDENTITY,
+        Some(_) => Quat::from_rotation_y(facing.0),
+    }
+}
+
+type Mover = (
+    Entity,
+    &'static mut Position,
+    &'static mut Velocity,
+    &'static mut Footing,
+    &'static Body,
+    &'static Facing,
+    &'static Collider,
+);
 
 pub(super) fn move_bodies(
     time: Res<Time>,
     platform: Res<Platform>,
     rules: Res<GroundRules>,
     world: MoveAndSlide,
-    mut movers: Query<(
-        Entity,
-        &mut Position,
-        &mut Velocity,
-        &mut Footing,
-        &Body,
-        &Collider,
-    )>,
+    mut movers: Query<Mover>,
 ) {
     let dt = time.delta_secs();
     let least_upright = rules.max_slope.cos();
@@ -89,7 +119,8 @@ pub(super) fn move_bodies(
         ..default()
     };
 
-    for (entity, mut position, mut velocity, mut footing, body, collider) in &mut movers {
+    for (entity, mut position, mut velocity, mut footing, body, facing, collider) in &mut movers {
+        let turn = turned(body, *facing);
         let ground = match *footing {
             Footing::Ground(normal) => Some(normal),
             _ => None,
@@ -112,7 +143,7 @@ pub(super) fn move_bodies(
         let moved = world.move_and_slide(
             collider,
             body.centre(*position),
-            Quat::IDENTITY,
+            turn,
             motion,
             time.delta(),
             &config,
@@ -156,7 +187,7 @@ pub(super) fn move_bodies(
         let below = world.cast_move(
             collider,
             body.centre(*position),
-            Quat::IDENTITY,
+            turn,
             Vec3::NEG_Y * reach,
             SKIN,
             &filter,
@@ -167,19 +198,33 @@ pub(super) fn move_bodies(
                 Footing::Ground(hit.normal1)
             }
             _ if ground.is_some() => Footing::Falling { speed: 0.0 },
-            _ => Footing::Falling {
-                speed: (-moved.projected_velocity.y).max(0.0),
-            },
+            _ => {
+                let speed = -moved.projected_velocity.y;
+                // Only a jump goes up; sliding along something never does.
+                let rising = matches!(*footing, Footing::Falling { speed } if speed < 0.0);
+                Footing::Falling {
+                    speed: if rising { speed } else { speed.max(0.0) },
+                }
+            }
         };
     }
 }
 
+type Placed = (
+    &'static Position,
+    &'static Facing,
+    &'static Body,
+    &'static mut avian3d::prelude::Position,
+    &'static mut Rotation,
+);
+
+type Shifted = Or<(Changed<Position>, Changed<Facing>)>;
+
 /// Moves each character's solid body to where the character now is.
-pub(super) fn place_colliders(
-    mut bodies: Query<(&Position, &Body, &mut avian3d::prelude::Position), Changed<Position>>,
-) {
-    for (position, body, mut collider) in &mut bodies {
+pub(super) fn place_colliders(mut bodies: Query<Placed, Shifted>) {
+    for (position, facing, body, mut collider, mut rotation) in &mut bodies {
         collider.0 = body.centre(*position);
+        rotation.0 = turned(body, *facing);
     }
 }
 

@@ -1,10 +1,17 @@
-//! Swinging, being hit, and falling. Everyone fights by these same rules, and
-//! a swing hits whoever is in its way.
+//! Swinging, dodging, parrying, being hit, and falling. Everyone fights by
+//! these same rules. A swing hits whoever its blade touches, and nothing else
+//! protects anyone: to avoid a blow, don't be where the blade goes.
 
 use avian3d::prelude::{Collider, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
-use super::{Body, Character, Facing, Footing, LookIntent, Position, PreviousPosition};
+use super::{
+    Body, Character, Crouch, Facing, Footing, LookIntent, MoveIntent, Position, PreviousFacing,
+    PreviousPosition, Recoil, Species, Weapon,
+    contact::{self, Part},
+    motion::{self, Pose},
+    poses::{Joint, Library},
+};
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Health {
@@ -45,55 +52,86 @@ impl Default for Stamina {
     }
 }
 
-/// A weapon in hand and how one swing of it goes. Times are in seconds from
-/// the start of the swing.
+/// A quick roll, out of the way or under a blade. Times are in seconds from its
+/// start.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Weapon {
-    pub damage: f32,
+pub struct Dodge {
     pub stamina: f32,
-    /// Metres from the wielder's middle to the tip.
-    pub reach: f32,
-    /// The arc covered, from right to left, in radians.
-    pub sweep: f32,
-    /// When the blade starts and stops cutting.
-    pub cut: (f32, f32),
-    /// When a queued swing may follow on.
-    pub chain_at: f32,
-    /// When the wielder is free to move again.
+    pub speed: f32,
+    /// When the roll stops moving.
+    pub travel: f32,
     pub done_at: f32,
-    /// Forward speed during the cut.
-    pub lunge: f32,
-    /// Speed at which a victim is driven back.
-    pub push: f32,
+    /// How much faster than usual the body turns to the roll's direction.
+    pub haste: f32,
 }
 
-impl Weapon {
-    /// Timed to match the sword swing animation.
-    pub fn sword() -> Self {
+impl Default for Dodge {
+    /// Travels at the pace of the roll animation.
+    fn default() -> Self {
         Self {
-            damage: 25.0,
-            stamina: 22.0,
-            reach: 1.7,
-            sweep: 160_f32.to_radians(),
-            cut: (0.33, 0.48),
-            chain_at: 0.80,
-            done_at: 0.95,
-            lunge: 3.0,
-            push: 4.0,
+            stamina: 20.0,
+            speed: 6.4,
+            travel: 0.62,
+            done_at: 0.74,
+            haste: 2.5,
         }
     }
+}
 
-    /// Where the blade points at `time`, in radians to the right of ahead.
-    fn blade_angle(&self, time: f32) -> f32 {
-        let (start, end) = self.cut;
-        let progress = ((time - start) / (end - start)).clamp(0.0, 1.0);
-        self.sweep * (0.5 - progress)
+/// How fast someone fights. At 1 a swing takes as long as its weapon says.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Tempo(pub f32);
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self(1.0)
     }
 }
 
-/// Seconds for which a wanted attack stays queued. Zero means none is wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// The next swing of a combo, or the first one. A low sweep while ducking.
+    Attack,
+    /// One particular swing of the weapon.
+    Slash(usize),
+    Jump,
+    /// Rolls the way the character wants to move, or else away from where
+    /// they look.
+    Dodge,
+    Parry,
+}
+
+/// A wanted move, and the seconds for which it is remembered if the character
+/// is still busy.
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub struct AttackIntent(pub f32);
+pub struct ActionIntent(pub Option<(Move, f32)>);
+
+impl ActionIntent {
+    pub fn new(wanted: Move, seconds: f32) -> Self {
+        Self(Some((wanted, seconds)))
+    }
+
+    fn wanted(&self) -> Option<Move> {
+        self.0.map(|(wanted, _)| wanted)
+    }
+
+    fn fade(&mut self, dt: f32) {
+        self.0 = self
+            .0
+            .map(|(wanted, seconds)| (wanted, seconds - dt))
+            .filter(|(_, seconds)| *seconds > 0.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stagger {
+    Chest,
+    Head,
+    /// Thrown back by a heavy blow.
+    Knocked,
+    /// Thrown off balance by having a swing knocked aside.
+    Parried,
+}
 
 /// What the whole body is busy with. `elapsed` is in seconds.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
@@ -101,13 +139,24 @@ pub enum Action {
     #[default]
     Free,
     Swinging {
+        attack: usize,
+        /// Seconds into the attack's clip, now and one tick ago.
         elapsed: f32,
-        /// The direction the swing was committed to.
+        before: f32,
         heading: f32,
-        /// Everyone this swing has already hit.
-        struck: Vec<Entity>,
+        /// Who has been hit, by which cut.
+        struck: Vec<(usize, Entity)>,
+    },
+    Dodging {
+        elapsed: f32,
+        heading: f32,
+    },
+    Parrying {
+        elapsed: f32,
+        heading: f32,
     },
     Staggered {
+        cause: Stagger,
         elapsed: f32,
         push: Vec2,
     },
@@ -117,9 +166,31 @@ pub enum Action {
     },
 }
 
+/// Whether the character wants to keep low.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DuckIntent(pub bool);
+
 /// Seconds left of the brief freeze that gives a hit its weight.
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub struct HitPause(pub f32);
+pub struct HitPause(f32);
+
+impl HitPause {
+    /// Seconds over which time picks up again, as a blade drags free.
+    const EASE: f32 = 0.08;
+
+    pub fn hold(&mut self, seconds: f32) {
+        self.0 = self.0.max(seconds + Self::EASE);
+    }
+
+    /// How fast time passes for the character, from 0 to 1.
+    pub fn pace(&self) -> f32 {
+        (1.0 - self.0 / Self::EASE).clamp(0.0, 1.0)
+    }
+
+    pub fn frozen(&self) -> bool {
+        self.0 >= Self::EASE
+    }
+}
 
 /// Movement dictated by the current action, overriding what the character wants.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
@@ -129,6 +200,8 @@ pub struct Commitment(pub Option<Drive>);
 pub struct Drive {
     pub facing: f32,
     pub velocity: Vec2,
+    /// Multiplies the usual turning speed.
+    pub haste: f32,
 }
 
 /// Gets back up at `home` some time after dying.
@@ -140,11 +213,24 @@ pub struct Revives {
 
 #[derive(Resource, Clone, Debug)]
 pub struct CombatRules {
+    /// Seconds that the heaviest blow freezes both sides.
     pub hit_pause: f32,
+    /// Radians per second at which it throws the victim's upper body over.
+    pub recoil: f32,
     /// Seconds a victim can't act.
     pub stagger: f32,
+    /// The same after a heavy blow, and when they may roll clear already.
+    pub knocked: f32,
+    pub roll_clear: f32,
+    /// Seconds an attacker can't act after being parried.
+    pub parried: f32,
     /// Seconds for which a victim is driven back.
     pub push: f32,
+    /// Turning, in radians per second, while still winding up a swing.
+    pub tracking: f32,
+    /// Metres per second upwards when jumping, and what it costs.
+    pub jump_speed: f32,
+    pub jump_stamina: f32,
     /// Seconds before a corpse stops being in the way.
     pub corpse_solid: f32,
 }
@@ -152,9 +238,16 @@ pub struct CombatRules {
 impl Default for CombatRules {
     fn default() -> Self {
         Self {
-            hit_pause: 0.07,
-            stagger: 0.45,
-            push: 0.12,
+            hit_pause: 0.15,
+            recoil: 13.0,
+            stagger: 0.42,
+            knocked: 1.50,
+            roll_clear: 0.65,
+            parried: 1.0,
+            push: 0.45,
+            tracking: 4.0,
+            jump_speed: 5.8,
+            jump_stamina: 10.0,
             corpse_solid: 0.6,
         }
     }
@@ -166,211 +259,504 @@ pub struct Hit {
     pub attacker: Entity,
     pub target: Entity,
     pub damage: f32,
-    /// Where the blow landed.
+    pub part: Part,
+    /// Where the blade touched, and which way it was going.
+    pub point: Vec3,
+    pub direction: Vec3,
+    /// How hard it feels, from 0 to 1. A killing blow is as heavy as they come.
+    pub weight: f32,
+}
+
+/// A blow was knocked aside.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct Parried {
+    pub attacker: Entity,
+    pub defender: Entity,
+    /// Where the blades met.
     pub point: Vec3,
 }
 
 type Fighter = (
     &'static mut Action,
-    &'static mut AttackIntent,
+    &'static mut ActionIntent,
     &'static mut Stamina,
     &'static mut HitPause,
     &'static mut Commitment,
+    &'static mut Footing,
     &'static Facing,
     &'static LookIntent,
-    Option<&'static Weapon>,
+    &'static MoveIntent,
+    &'static DuckIntent,
+    &'static Crouch,
+    &'static Tempo,
+    &'static Dodge,
+    (&'static Species, Option<&'static Weapon>),
 );
 
 /// Moves every action along and starts the ones that are wanted.
-pub(super) fn advance(time: Res<Time>, rules: Res<CombatRules>, mut fighters: Query<Fighter>) {
+pub(super) fn advance(
+    time: Res<Time>,
+    rules: Res<CombatRules>,
+    library: Res<Library>,
+    mut fighters: Query<Fighter>,
+) {
     let dt = time.delta_secs();
-    for (mut action, mut intent, mut stamina, mut pause, mut commitment, facing, look, weapon) in
-        &mut fighters
+    for (
+        mut action,
+        mut intent,
+        mut stamina,
+        mut pause,
+        mut commitment,
+        mut footing,
+        facing,
+        look,
+        movement,
+        ducking,
+        crouch,
+        tempo,
+        dodge,
+        (species, weapon),
+    ) in &mut fighters
     {
-        if pause.0 > 0.0 {
-            pause.0 -= dt;
+        let moves = library.of(*species);
+        pause.0 = (pause.0 - dt).max(0.0);
+        if pause.frozen() {
+            if let Action::Swinging {
+                elapsed, before, ..
+            } = action.as_mut()
+            {
+                *before = *elapsed;
+            }
             commitment.0 = Some(Drive {
                 facing: facing.0,
                 velocity: Vec2::ZERO,
+                haste: 1.0,
             });
             continue;
         }
 
+        // Time drags for a moment after a freeze, but the ground doesn't.
+        let real_dt = dt;
+        let dt = dt * pause.pace();
         stamina.rested += dt;
         if stamina.rested > stamina.rest {
             stamina.current = (stamina.current + stamina.regain * dt).min(stamina.max);
         }
 
+        let ahead = look.0.unwrap_or(facing.direction());
+        let moving = movement.0 != Vec2::ZERO || ducking.0;
+        // The swing that follows if this one is chained.
+        let mut next = if crouch.0 > 0.5 {
+            Weapon::LOW
+        } else {
+            Weapon::RISING
+        };
+        // Whether the character would be done even if nothing came next.
+        let mut over = true;
+        // The longest a character stays busy, given what they want to do next.
         let finished = match action.as_mut() {
             Action::Free => false,
-            Action::Swinging { elapsed, .. } => {
+            Action::Swinging {
+                attack,
+                elapsed,
+                before,
+                heading,
+                ..
+            } => weapon.is_none_or(|weapon| {
+                let attack = weapon.attack(*attack);
+                *before = *elapsed;
+                *elapsed += dt * tempo.0 * attack.rate(*elapsed);
+                if *elapsed < attack.strikes_at() {
+                    let turn = rules.tracking * tempo.0 * dt;
+                    let aim = Facing::towards(ahead).0;
+                    *heading = Facing(*heading).turned_towards(aim, turn).0;
+                }
+                next = attack.next;
+                let end = if moving {
+                    attack.free_at
+                } else {
+                    moves.length(attack.clip)
+                };
+                over = *elapsed >= end;
+                over || match intent.wanted() {
+                    Some(Move::Attack | Move::Slash(_)) => *elapsed >= attack.chain_at,
+                    Some(Move::Dodge | Move::Parry | Move::Jump) => *elapsed >= attack.recover_at,
+                    None => false,
+                }
+            }),
+            Action::Dodging { elapsed, .. } => {
                 *elapsed += dt;
-                weapon.is_none_or(|weapon| {
-                    *elapsed >= weapon.done_at || (intent.0 > 0.0 && *elapsed >= weapon.chain_at)
-                })
+                *elapsed >= dodge.done_at
             }
-            Action::Staggered { elapsed, .. } => {
+            Action::Parrying { elapsed, .. } => {
                 *elapsed += dt;
-                *elapsed >= rules.stagger
+                weapon.is_none_or(|weapon| *elapsed >= weapon.parry.done_at)
+            }
+            Action::Staggered { cause, elapsed, .. } => {
+                *elapsed += dt;
+                over = *elapsed
+                    >= match cause {
+                        Stagger::Chest | Stagger::Head => rules.stagger,
+                        Stagger::Knocked => rules.knocked,
+                        Stagger::Parried => rules.parried,
+                    };
+                over || (*cause == Stagger::Knocked
+                    && *elapsed >= rules.roll_clear
+                    && intent.wanted() == Some(Move::Dodge))
             }
             Action::Dead { elapsed, .. } => {
                 *elapsed += dt;
                 false
             }
         };
-        if finished {
+
+        let grounded = !matches!(*footing, Footing::Falling { .. });
+        if (finished || *action == Action::Free)
+            && grounded
+            && let Some(wanted) = intent.wanted()
+        {
+            let elapsed = 0.0;
+            let heading = Facing::towards(ahead).0;
+            let swing = |attack| {
+                weapon.map(|weapon| {
+                    let action = Action::Swinging {
+                        attack,
+                        elapsed,
+                        before: elapsed,
+                        heading,
+                        struck: Vec::new(),
+                    };
+                    (weapon.attack(attack).stamina, action)
+                })
+            };
+            let started = match wanted {
+                Move::Attack => swing(next),
+                Move::Slash(attack) => swing(attack),
+                Move::Parry => weapon
+                    .map(|weapon| (weapon.parry.stamina, Action::Parrying { elapsed, heading })),
+                Move::Dodge => {
+                    let way = movement.0.try_normalize().unwrap_or(-ahead);
+                    let heading = Facing::towards(way).0;
+                    Some((dodge.stamina, Action::Dodging { elapsed, heading }))
+                }
+                Move::Jump => Some((rules.jump_stamina, Action::Free)),
+            };
+            if let Some((cost, started)) = started
+                && stamina.current >= cost
+            {
+                stamina.current -= cost;
+                stamina.rested = 0.0;
+                intent.0 = None;
+                *action = started;
+                if wanted == Move::Jump {
+                    *footing = Footing::Falling {
+                        speed: -rules.jump_speed,
+                    };
+                }
+            } else if finished && over {
+                *action = Action::Free;
+            }
+        } else if finished && over {
             *action = Action::Free;
         }
-
-        if *action == Action::Free
-            && intent.0 > 0.0
-            && let Some(weapon) = weapon
-            && stamina.current >= weapon.stamina
-        {
-            intent.0 = 0.0;
-            stamina.current -= weapon.stamina;
-            stamina.rested = 0.0;
-            *action = Action::Swinging {
-                elapsed: 0.0,
-                heading: look.0.map_or(facing.0, |look| Facing::towards(look).0),
-                struck: Vec::new(),
-            };
-        }
-        intent.0 = (intent.0 - dt).max(0.0);
+        intent.fade(dt);
 
         commitment.0 = match action.as_ref() {
             Action::Free => None,
             Action::Swinging {
-                elapsed, heading, ..
-            } => {
-                let cutting = weapon.filter(|w| (w.cut.0..w.cut.1).contains(elapsed));
-                Some(Drive {
+                attack,
+                elapsed,
+                before,
+                heading,
+                ..
+            } => weapon.map(|weapon| {
+                // Step exactly as far as the feet do in the animation.
+                let attack = weapon.attack(*attack);
+                let step = moves.travel(attack.clip, *elapsed) - moves.travel(attack.clip, *before)
+                    + attack.stepped(*elapsed)
+                    - attack.stepped(*before);
+                Drive {
                     facing: *heading,
-                    velocity: Facing(*heading).direction() * cutting.map_or(0.0, |w| w.lunge),
+                    velocity: Facing(*heading).direction() * step / real_dt,
+                    haste: 1.0,
+                }
+            }),
+            Action::Dodging { elapsed, heading } => Some(Drive {
+                facing: *heading,
+                velocity: if *elapsed < dodge.travel {
+                    Facing(*heading).direction() * dodge.speed
+                } else {
+                    // Come up running if that is what's wanted.
+                    movement.0.clamp_length_max(1.0) * dodge.speed * 0.6
+                },
+                haste: dodge.haste,
+            }),
+            Action::Parrying { heading, .. } => Some(Drive {
+                facing: *heading,
+                velocity: Vec2::ZERO,
+                haste: dodge.haste,
+            }),
+            Action::Staggered { elapsed, push, .. } | Action::Dead { elapsed, push } => {
+                Some(Drive {
+                    facing: facing.0,
+                    // Hard at first, then skidding to a stop.
+                    velocity: *push * (1.0 - elapsed / rules.push).max(0.0).powi(2),
+                    haste: 1.0,
                 })
             }
-            Action::Staggered { elapsed, push } | Action::Dead { elapsed, push } => Some(Drive {
-                facing: facing.0,
-                velocity: if *elapsed < rules.push {
-                    *push
-                } else {
-                    Vec2::ZERO
-                },
-            }),
         };
     }
 }
 
 type Combatant = (
-    Entity,
+    (Entity, &'static Species),
     &'static Position,
-    &'static Body,
+    &'static PreviousPosition,
     &'static Facing,
+    &'static PreviousFacing,
+    &'static Pose,
     Option<&'static Weapon>,
     &'static mut Action,
     &'static mut Health,
     &'static mut HitPause,
+    &'static mut Stamina,
+    &'static mut Recoil,
 );
 
-/// Finds whom each blade passed through this tick, and hurts them.
+/// A blade reaching a body.
+struct Blow {
+    hit: Hit,
+    cut: usize,
+    push: Vec2,
+    heavy: bool,
+    parried: bool,
+}
+
+/// Follows each blade through this tick and finds whom it touches first.
 pub(super) fn strike(
-    time: Res<Time>,
     rules: Res<CombatRules>,
+    library: Res<Library>,
     space: SpatialQuery,
     mut combatants: Query<Combatant>,
     mut hits: MessageWriter<Hit>,
+    mut parries: MessageWriter<Parried>,
 ) {
-    /// Blades don't reach people this much higher or lower, in metres.
-    const MAX_RISE: f32 = 1.2;
-    let dt = time.delta_secs();
-    let mut landed = Vec::new();
+    /// Looks this many times along the blade's path each tick.
+    const LOOKS: usize = 12;
+    /// Nobody further away than this can be reached, in metres.
+    const FAR: f32 = 4.0;
+    let mut blows = Vec::new();
 
-    for (attacker, position, body, facing, weapon, action, _, pause) in &combatants {
+    for (
+        (attacker, species),
+        position,
+        previous,
+        facing,
+        previous_facing,
+        own,
+        weapon,
+        action,
+        _,
+        pause,
+        ..,
+    ) in &combatants
+    {
         let (
             Some(weapon),
             Action::Swinging {
-                elapsed, struck, ..
+                attack,
+                elapsed,
+                before,
+                struck,
+                ..
             },
         ) = (weapon, action)
         else {
             continue;
         };
-        let (start, end) = weapon.cut;
-        if pause.0 > 0.0 || *elapsed < start || *elapsed - dt > end {
+        if pause.frozen() {
             continue;
         }
-        let (from, to) = (
-            weapon.blade_angle(*elapsed - dt),
-            weapon.blade_angle(*elapsed),
-        );
+        let attack = weapon.attack(*attack);
+        let moves = library.of(*species);
+        let mut reached = Vec::new();
+        for look in 1..=LOOKS {
+            let part = look as f32 / LOOKS as f32;
+            let moment = before.lerp(*elapsed, part);
+            let Some((index, cut)) = attack
+                .cuts
+                .iter()
+                .enumerate()
+                .find(|(_, cut)| (cut.from..cut.to).contains(&moment))
+            else {
+                continue;
+            };
+            let yaw = previous_facing.0 + facing.turned_since(*previous_facing) * part;
+            let feet = previous.0.lerp(position.0, part);
+            let blade_at = |moment| {
+                let joints = motion::placed(moves.joints(attack.clip, moment), feet, yaw);
+                (joints[Joint::Hilt as usize], joints[Joint::Tip as usize])
+            };
+            let blade = blade_at(moment);
+            let earlier = blade_at(moment - 0.01);
+            let direction = (blade.0 + blade.1 - earlier.0 - earlier.1).normalize_or_zero();
 
-        for (target, target_position, target_body, _, _, target_action, _, _) in &combatants {
-            if target == attacker
-                || struck.contains(&target)
-                || matches!(target_action, Action::Dead { .. })
+            for ((target, victim), there, _, target_facing, _, pose, guard, target_action, ..) in
+                &combatants
             {
-                continue;
-            }
-            let offset = target_position.0 - position.0;
-            let distance = offset.xz().length();
-            if offset.y.abs() > MAX_RISE || distance - target_body.radius > weapon.reach {
-                continue;
-            }
-            // How wide the target looks from here, as an angle either side.
-            let width = (target_body.radius / distance.max(target_body.radius)).asin();
-            let angle = facing.direction().angle_to(offset.xz());
-            if angle - width > from || angle + width < to {
-                continue;
-            }
-            // Walls stop blades; other people don't.
-            let chest = body.centre(*position);
-            let gap = target_body.centre(*target_position) - chest;
-            let blocked = Dir3::new_and_length(gap).is_ok_and(|(direction, length)| {
-                space
-                    .cast_ray_predicate(
-                        chest,
+                if target == attacker
+                    || there.0.distance(position.0) > FAR
+                    || matches!(target_action, Action::Dead { .. })
+                    || struck.contains(&(index, target))
+                    || reached.contains(&(index, target))
+                {
+                    continue;
+                }
+                let away = (there.0 - position.0).xz().normalize_or(facing.direction());
+                let guarding = match (target_action, guard) {
+                    (Action::Parrying { elapsed, .. }, Some(guard)) if !attack.unstoppable => {
+                        *elapsed <= guard.parry.window
+                            && target_facing.direction().angle_to(-away).abs() <= guard.parry.cover
+                    }
+                    _ => false,
+                };
+                let met = guarding
+                    .then(|| contact::blades_meet(blade, weapon.girth, pose, part))
+                    .flatten();
+                let limbs = victim.anatomy().limbs;
+                let touched = contact::touch(blade, weapon.girth, limbs, pose, part);
+                let (body_part, point) = match (met, touched) {
+                    (Some(point), _) => (Part::Arm, point),
+                    (None, Some(contact)) => (contact.part, contact.point),
+                    (None, None) => continue,
+                };
+                // Walls stop blades; other people don't.
+                let chest = own.at(Joint::Chest, part);
+                let walled = Dir3::new_and_length(point - chest).is_ok_and(|(way, length)| {
+                    space
+                        .cast_ray_predicate(
+                            chest,
+                            way,
+                            length,
+                            true,
+                            &SpatialQueryFilter::default(),
+                            &|entity| !combatants.contains(entity),
+                        )
+                        .is_some()
+                });
+                if walled {
+                    continue;
+                }
+                reached.push((index, target));
+                blows.push(Blow {
+                    hit: Hit {
+                        attacker,
+                        target,
+                        damage: cut.damage,
+                        part: body_part,
+                        point,
                         direction,
-                        length,
-                        true,
-                        &SpatialQueryFilter::default(),
-                        &|entity| !combatants.contains(entity),
-                    )
-                    .is_some()
-            });
-            if blocked {
-                continue;
+                        weight: cut.weight,
+                    },
+                    cut: index,
+                    push: away * cut.push,
+                    heavy: cut.heavy,
+                    parried: guarding,
+                });
             }
-            let away = gap.xz().normalize_or(facing.direction());
-            landed.push((
-                Hit {
-                    attacker,
-                    target,
-                    damage: weapon.damage,
-                    point: chest + gap - (away * target_body.radius).extend(0.0).xzy(),
-                },
-                away * weapon.push,
-            ));
         }
     }
 
-    for (hit, push) in landed {
-        if let Ok((.., mut action, _, mut pause)) = combatants.get_mut(hit.attacker) {
-            if let Action::Swinging { struck, .. } = action.as_mut() {
-                struck.push(hit.target);
+    for Blow {
+        mut hit,
+        cut,
+        push,
+        heavy,
+        parried,
+    } in blows
+    {
+        let elapsed = 0.0;
+        if !parried
+            && combatants
+                .get(hit.target)
+                .is_ok_and(|(.., health, _, _, _)| health.current <= hit.damage)
+        {
+            hit.weight = 1.0;
+        }
+        let freeze = rules.hit_pause * hit.weight;
+        // Thrown over the way the blade went, and away from who swung it.
+        let throw =
+            (hit.direction.xz() + push.normalize_or_zero()).normalize_or_zero() * rules.recoil;
+        if let Ok(((_, species), .., mut action, _, mut pause, _, mut recoil)) =
+            combatants.get_mut(hit.attacker)
+        {
+            pause.hold(freeze);
+            if parried {
+                let heft = species.anatomy().heft;
+                // Their own strength, thrown back at them.
+                recoil.knock(-push.normalize_or_zero() * rules.recoil * 0.8 / heft);
+                *action = Action::Staggered {
+                    cause: Stagger::Parried,
+                    elapsed,
+                    push: -push / heft,
+                };
+            } else if let Action::Swinging { struck, .. } = action.as_mut() {
+                struck.push((cut, hit.target));
             }
-            pause.0 = rules.hit_pause;
         }
-        if let Ok((.., mut action, mut health, mut pause)) = combatants.get_mut(hit.target) {
+        let Ok((
+            (_, species),
+            ..,
+            weapon,
+            mut action,
+            mut health,
+            mut pause,
+            mut stamina,
+            mut recoil,
+        )) = combatants.get_mut(hit.target)
+        else {
+            continue;
+        };
+        let anatomy = species.anatomy();
+        let push = push / anatomy.heft;
+        pause.hold(freeze);
+        if parried {
+            recoil.knock(push.normalize_or_zero() * rules.recoil * 0.25);
+            // Free at once, to answer while the attacker is off balance.
+            *action = Action::Free;
+            let refund = weapon.map_or(0.0, |weapon| weapon.parry.stamina);
+            stamina.current = (stamina.current + refund).min(stamina.max);
+            parries.write(Parried {
+                attacker: hit.attacker,
+                defender: hit.target,
+                point: hit.point,
+            });
+        } else {
+            recoil.knock(throw * hit.weight / anatomy.heft);
             health.current = (health.current - hit.damage).max(0.0);
-            pause.0 = rules.hit_pause;
-            let elapsed = 0.0;
-            *action = if health.current > 0.0 {
-                Action::Staggered { elapsed, push }
-            } else {
-                Action::Dead { elapsed, push }
-            };
+            let down = matches!(
+                *action,
+                Action::Staggered {
+                    cause: Stagger::Knocked,
+                    ..
+                }
+            );
+            if health.current <= 0.0 {
+                *action = Action::Dead { elapsed, push };
+            } else if (heavy || !down) && hit.weight >= anatomy.steady {
+                let cause = match hit.part {
+                    _ if heavy && anatomy.topples => Stagger::Knocked,
+                    Part::Head => Stagger::Head,
+                    _ => Stagger::Chest,
+                };
+                *action = Action::Staggered {
+                    cause,
+                    elapsed,
+                    push,
+                };
+            }
+            hits.write(hit);
         }
-        hits.write(hit);
     }
 }
 
@@ -397,10 +783,13 @@ type Fallen = (
     &'static mut Health,
     &'static mut Position,
     &'static mut PreviousPosition,
+    &'static Facing,
 );
 
 pub(super) fn revive(mut fallen: Query<Fallen, With<Character>>, mut commands: Commands) {
-    for (entity, revives, body, mut action, mut health, mut position, mut previous) in &mut fallen {
+    for (entity, revives, body, mut action, mut health, mut position, mut previous, facing) in
+        &mut fallen
+    {
         if !matches!(*action, Action::Dead { elapsed, .. } if elapsed > revives.after) {
             continue;
         }
@@ -409,7 +798,7 @@ pub(super) fn revive(mut fallen: Query<Fallen, With<Character>>, mut commands: C
         position.0 = revives.home;
         previous.0 = revives.home;
         commands.entity(entity).insert((
-            super::collision::solid_body(body, *position),
+            super::collision::solid_body(body, *position, *facing),
             Footing::Unknown,
         ));
     }

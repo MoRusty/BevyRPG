@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 use crate::{
     input::Actions,
-    sim::{Hit, Player, Position, PreviousPosition},
+    sim::{Hit, Parried, Player, Position, PreviousPosition},
 };
 
 #[derive(Resource, Clone, Debug)]
@@ -26,11 +26,9 @@ pub struct TacticalSettings {
     pub zoom_smoothing: f32,
     /// Higher values follow the player more tightly.
     pub follow_smoothing: f32,
-    /// Metres the view jolts when the player lands or takes a blow. Zero turns
-    /// it off.
+    /// How strongly the view is knocked and shaken by the player's blows. Zero
+    /// turns it off.
     pub jolt: f32,
-    /// Higher values settle a jolt sooner.
-    pub jolt_fade: f32,
 }
 
 impl Default for TacticalSettings {
@@ -47,9 +45,46 @@ impl Default for TacticalSettings {
             zoom_step: 0.12,
             zoom_smoothing: 12.0,
             follow_smoothing: 12.0,
-            jolt: 0.09,
-            jolt_fade: 14.0,
+            jolt: 1.0,
         }
+    }
+}
+
+/// The view being knocked about by blows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Jolt {
+    /// Metres off centre, on a spring.
+    offset: Vec3,
+    speed: Vec3,
+    /// How much the view trembles, from 0 to 1.
+    shake: f32,
+    seconds: f32,
+}
+
+impl Jolt {
+    fn knock(&mut self, way: Vec3, strength: f32) {
+        self.speed += way * 7.0 * strength;
+        self.shake = (self.shake + strength).min(1.0);
+    }
+
+    fn settle(&mut self, dt: f32) {
+        const STIFFNESS: f32 = 420.0;
+        const DAMPING: f32 = 22.0;
+        // Long frames would make the spring overshoot.
+        let dt = dt.min(1.0 / 30.0);
+        let pull = self.offset * STIFFNESS + self.speed * DAMPING;
+        self.speed -= pull * dt;
+        self.offset += self.speed * dt;
+        self.shake = (self.shake - 3.2 * dt).max(0.0);
+        self.seconds += dt;
+    }
+
+    fn tremble(&self) -> Quat {
+        /// Radians at most.
+        const REACH: f32 = 0.012;
+        let much = REACH * self.shake * self.shake;
+        let wave = |rate: f32| (self.seconds * rate).sin() * much;
+        Quat::from_euler(EulerRot::YXZ, wave(83.0), wave(97.0), wave(71.0))
     }
 }
 
@@ -60,8 +95,7 @@ pub struct TacticalRig {
     pub distance: f32,
     pub target_distance: f32,
     pub focus: Vec3,
-    /// Metres the view is currently knocked down by.
-    pub jolt: f32,
+    pub jolt: Jolt,
 }
 
 impl TacticalRig {
@@ -71,7 +105,7 @@ impl TacticalRig {
             distance: settings.start_distance,
             target_distance: settings.start_distance,
             focus: Vec3::Y * settings.focus_height,
-            jolt: 0.0,
+            jolt: Jolt::default(),
         }
     }
 
@@ -81,10 +115,41 @@ impl TacticalRig {
             .clamp(0.0, 1.0);
         let pitch = settings.near_pitch.lerp(settings.far_pitch, zoomed_out);
         let rotation = Quat::from_euler(EulerRot::YXZ, self.yaw, -pitch, 0.0);
+        // Leans in a little on a heavy blow.
+        let distance = self.distance * (1.0 - 0.05 * self.jolt.shake);
         Transform {
-            translation: self.focus + rotation * (Vec3::Z * self.distance - Vec3::Y * self.jolt),
-            rotation,
+            translation: self.focus + self.jolt.offset + rotation * (Vec3::Z * distance),
+            rotation: rotation * self.jolt.tremble(),
             ..default()
+        }
+    }
+}
+
+/// Knocks the view when the player is part of a blow, the way the blow went.
+pub(super) fn jolt(
+    time: Res<Time>,
+    settings: Res<TacticalSettings>,
+    mut hits: MessageReader<Hit>,
+    mut parries: MessageReader<Parried>,
+    player: Single<Entity, With<Player>>,
+    mut rig: Single<&mut TacticalRig>,
+) {
+    rig.jolt.settle(time.delta_secs());
+    for hit in hits.read() {
+        // Taking a blow is worse than landing one.
+        let share = if hit.target == *player {
+            1.0
+        } else if hit.attacker == *player {
+            0.7
+        } else {
+            continue;
+        };
+        let strength = share * hit.weight * settings.jolt;
+        rig.jolt.knock(hit.direction + Vec3::NEG_Y * 0.4, strength);
+    }
+    for parry in parries.read() {
+        if [parry.attacker, parry.defender].contains(&*player) {
+            rig.jolt.knock(Vec3::NEG_Y, 0.6 * settings.jolt);
         }
     }
 }
@@ -94,12 +159,11 @@ pub(super) fn update(
     fixed: Res<Time<Fixed>>,
     actions: Res<Actions>,
     settings: Res<TacticalSettings>,
-    mut hits: MessageReader<Hit>,
-    player: Single<(Entity, &Position, &PreviousPosition), With<Player>>,
+    player: Single<(&Position, &PreviousPosition), With<Player>>,
     camera: Single<(&mut TacticalRig, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
-    let (player, position, previous) = *player;
+    let (position, previous) = *player;
     let (mut rig, mut transform) = camera.into_inner();
 
     rig.yaw += actions.rotate * settings.rotate_speed * dt;
@@ -119,14 +183,6 @@ pub(super) fn update(
         + Vec3::Y * settings.focus_height;
     rig.focus
         .smooth_nudge(&target, settings.follow_smoothing, dt);
-
-    rig.jolt.smooth_nudge(&0.0, settings.jolt_fade, dt);
-    if hits
-        .read()
-        .any(|hit| hit.attacker == player || hit.target == player)
-    {
-        rig.jolt = settings.jolt;
-    }
 
     *transform = rig.transform(&settings);
 }

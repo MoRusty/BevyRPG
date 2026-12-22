@@ -6,23 +6,41 @@
 
 mod collision;
 mod combat;
+mod contact;
+mod hunting;
 mod level;
+mod motion;
 mod movement;
 mod orientation;
+mod poses;
+mod recoil;
+mod sparring;
+mod species;
+mod weapon;
 
 use avian3d::{PhysicsPlugins, physics_transform::PhysicsTransformConfig};
 use bevy::prelude::*;
 
 pub use collision::{Footing, GroundRules};
 pub use combat::{
-    Action, AttackIntent, CombatRules, Commitment, Drive, Health, Hit, HitPause, Revives, Stamina,
-    Weapon,
+    Action, ActionIntent, CombatRules, Commitment, Dodge, Drive, DuckIntent, Health, Hit, HitPause,
+    Move, Parried, Revives, Stagger, Stamina, Tempo,
 };
+pub use contact::Part;
+pub use hunting::{Habit, Hunter, bull, wolf};
 pub use level::{Level, Platform, Shape, Solid};
-pub use movement::{Body, Handling, MoveIntent, MoveSpeed, Position, PreviousPosition, Velocity};
+pub use motion::{Crouch, GAITS, GaitSettings, LAYERS, Motion, Play, Pose, PreviousMotion};
+pub use movement::{
+    Body, Handling, MoveIntent, MoveSpeed, Position, PreviousPosition, Trunk, Velocity,
+};
 pub use orientation::{
     Agility, Facing, Footwork, LookIntent, PreviousFacing, PreviousTwist, Twist,
 };
+pub use poses::{Clip, Joint, Library, Moves};
+pub use recoil::Recoil;
+pub use sparring::{Phrase, Sparring};
+pub use species::{Anatomy, Limb, Species};
+pub use weapon::{Attack, Cut, Parry, Weapon};
 
 pub const SIM_HZ: f64 = 60.0;
 
@@ -30,6 +48,9 @@ pub struct SimPlugin;
 
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
+        // Part of the program, so it can only be wrong if the build is.
+        let library = Library::baked().expect("baked poses are readable");
+        app.insert_resource(library);
         app.add_plugins(PhysicsPlugins::default())
             // `Transform` belongs to the view, so physics must not touch it.
             .insert_resource(PhysicsTransformConfig {
@@ -44,6 +65,7 @@ impl Plugin for SimPlugin {
             .init_resource::<GroundRules>()
             .init_resource::<CombatRules>()
             .add_message::<Hit>()
+            .add_message::<Parried>()
             .add_observer(collision::embody)
             .add_systems(Startup, level::spawn_level)
             .add_systems(
@@ -51,11 +73,19 @@ impl Plugin for SimPlugin {
                 (
                     movement::remember_pose,
                     watch_player,
+                    sparring::take_offence,
+                    sparring::spar,
+                    hunting::turn_on_attacker,
+                    hunting::hunt,
                     combat::advance,
                     orientation::orient,
+                    motion::duck,
                     movement::accelerate,
                     collision::move_bodies,
                     collision::place_colliders,
+                    recoil::swing_back,
+                    motion::animate,
+                    motion::pose,
                     combat::strike,
                     combat::settle_corpses,
                     combat::revive,
@@ -68,6 +98,7 @@ impl Plugin for SimPlugin {
 /// Anyone with a body who can move and look around.
 #[derive(Component, Default)]
 #[require(
+    Species,
     Position,
     PreviousPosition,
     Facing,
@@ -86,7 +117,15 @@ impl Plugin for SimPlugin {
     Health,
     Stamina,
     Action,
-    AttackIntent,
+    ActionIntent,
+    DuckIntent,
+    Crouch,
+    Motion,
+    PreviousMotion,
+    Pose,
+    Recoil,
+    Tempo,
+    Dodge,
     HitPause,
     Commitment
 )]

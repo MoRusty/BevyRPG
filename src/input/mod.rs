@@ -54,6 +54,10 @@ pub struct Actions {
     pub look: bool,
     pub toggle_camera: bool,
     pub attack: bool,
+    pub parry: bool,
+    pub dodge: bool,
+    pub jump: bool,
+    pub duck: bool,
     /// Where the mouse is in the window, in logical pixels.
     pub cursor: Option<Vec2>,
 }
@@ -74,6 +78,10 @@ pub struct Bindings {
     pub drag_rotate: MouseButton,
     pub look: MouseButton,
     pub attack: MouseButton,
+    pub parry: MouseButton,
+    pub dodge: KeyCode,
+    pub jump: KeyCode,
+    pub duck: KeyCode,
 }
 
 impl Default for Bindings {
@@ -86,13 +94,17 @@ impl Default for Bindings {
             up: KeyCode::Space,
             down: KeyCode::ControlLeft,
             boost: KeyCode::ShiftLeft,
-            walk: KeyCode::ControlLeft,
+            walk: KeyCode::AltLeft,
             rotate_left: KeyCode::KeyQ,
             rotate_right: KeyCode::KeyE,
             toggle_camera: KeyCode::Tab,
             drag_rotate: MouseButton::Middle,
             look: MouseButton::Right,
             attack: MouseButton::Left,
+            parry: MouseButton::Right,
+            dodge: KeyCode::ShiftLeft,
+            jump: KeyCode::Space,
+            duck: KeyCode::ControlLeft,
         }
     }
 }
@@ -147,6 +159,10 @@ fn read_devices(
         look: mouse.buttons.pressed(bindings.look),
         toggle_camera: keys.just_pressed(bindings.toggle_camera),
         attack: mouse.buttons.just_pressed(bindings.attack),
+        parry: mouse.buttons.just_pressed(bindings.parry),
+        dodge: keys.just_pressed(bindings.dodge),
+        jump: keys.just_pressed(bindings.jump),
+        duck: keys.pressed(bindings.duck),
         cursor: window.single().ok().and_then(Window::cursor_position),
     };
 }

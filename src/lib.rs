@@ -1,6 +1,7 @@
 //! BevyRPG. See `CLAUDE.md` for the module boundaries.
 
 pub mod camera;
+pub mod hud;
 pub mod input;
 pub mod player_control;
 pub mod sim;
@@ -19,6 +20,7 @@ impl Plugin for GamePlugin {
             camera::CameraPlugin,
             player_control::PlayerControlPlugin,
             view::ViewPlugin,
+            hud::HudPlugin,
         ));
     }
 }

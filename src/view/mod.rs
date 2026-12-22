@@ -1,6 +1,7 @@
 //! What the simulation looks like. Reads simulation state, never changes it.
 
 mod character;
+mod impact;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -22,7 +23,7 @@ impl Plugin for ViewPlugin {
                 brightness: 300.0,
                 ..default()
             })
-            .add_plugins(character::plugin)
+            .add_plugins((character::plugin, impact::plugin))
             .add_observer(draw_solid)
             .add_systems(Startup, (spawn_light, spawn_platform))
             .add_systems(Update, place_bodies);

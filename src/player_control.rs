@@ -5,7 +5,7 @@ use bevy::{app::RunFixedMainLoopSystems, prelude::*};
 use crate::{
     camera::{CameraMode, TacticalRig},
     input::Actions,
-    sim::{LookIntent, MoveIntent, Player, Position},
+    sim::{AttackIntent, LookIntent, MoveIntent, Player, Position},
 };
 
 pub struct PlayerControlPlugin;
@@ -15,7 +15,8 @@ impl Plugin for PlayerControlPlugin {
         // Just ahead of the fixed ticks, so they act on this frame's input.
         app.init_resource::<ControlSettings>().add_systems(
             RunFixedMainLoop,
-            (steer_player, aim_look).in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            (steer_player, aim_look, queue_attack)
+                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         );
     }
 }
@@ -26,6 +27,8 @@ pub struct ControlSettings {
     pub walk_speed: f32,
     /// Metres around the player where the cursor is too close to aim with.
     pub look_dead_zone: f32,
+    /// Seconds an attack pressed too early is remembered for.
+    pub attack_buffer: f32,
 }
 
 impl Default for ControlSettings {
@@ -33,6 +36,7 @@ impl Default for ControlSettings {
         Self {
             walk_speed: 0.3,
             look_dead_zone: 0.5,
+            attack_buffer: 0.3,
         }
     }
 }
@@ -86,6 +90,17 @@ fn aim_look(
     let offset = (ray.get_point(distance) - position.0).xz();
     if offset.length() > settings.look_dead_zone {
         look.0 = Some(offset.normalize());
+    }
+}
+
+fn queue_attack(
+    settings: Res<ControlSettings>,
+    actions: Res<Actions>,
+    mode: Res<State<CameraMode>>,
+    mut intent: Single<&mut AttackIntent, With<Player>>,
+) {
+    if actions.attack && *mode.get() == CameraMode::Tactical {
+        intent.0 = settings.attack_buffer;
     }
 }
 

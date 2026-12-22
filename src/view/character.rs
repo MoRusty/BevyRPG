@@ -8,7 +8,10 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 
-use crate::sim::{Character, Facing, Player, PreviousFacing, PreviousTwist, Twist, Velocity};
+use crate::sim::{
+    Action, Character, Facing, HitPause, Player, PreviousFacing, PreviousTwist, Twist, Velocity,
+    Weapon,
+};
 
 const MODEL: &str = "characters/mannequin/AnimationLibrary_Godot_Standard.gltf";
 
@@ -16,6 +19,10 @@ const MODEL: &str = "characters/mannequin/AnimationLibrary_Godot_Standard.gltf";
 const IDLE: usize = 9;
 const WALK: usize = 45;
 const JOG: usize = 13;
+const GUARD: usize = 43;
+const SWING: usize = 41;
+const HURT: usize = 7;
+const FALL: usize = 4;
 
 /// How much of the look turn each bone takes, from the hips up. Adds up to 1.
 const TWIST_SHARES: [(&str, f32); 5] = [
@@ -31,7 +38,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(dress_character)
         .add_observer(rig_model)
         .add_observer(tint_others)
-        .add_systems(Update, animate_gait)
+        .add_observer(arm_model)
+        .add_systems(Update, (animate_gait, animate_action).chain())
         .add_systems(
             PostUpdate,
             twist_to_look
@@ -108,6 +116,14 @@ struct Rig {
     idle: AnimationNodeIndex,
     walk: AnimationNodeIndex,
     jog: AnimationNodeIndex,
+    /// Idle with a weapon in hand.
+    guard: AnimationNodeIndex,
+    swing: AnimationNodeIndex,
+    hurt: AnimationNodeIndex,
+    fall: AnimationNodeIndex,
+    /// The action clip showing, or fading out, and how strongly.
+    action: Option<AnimationNodeIndex>,
+    action_weight: f32,
     /// Every joint from the model's top down to the head, with its share of
     /// the twist.
     spine: Vec<(Entity, f32)>,
@@ -186,11 +202,15 @@ fn rig_model(
         graph.add_clip(clip, 1.0, graph.root)
     };
     let (idle, walk, jog) = (add_clip(IDLE), add_clip(WALK), add_clip(JOG));
+    let (guard, swing) = (add_clip(GUARD), add_clip(SWING));
+    let (hurt, fall) = (add_clip(HURT), add_clip(FALL));
     if let Ok(mut player) = players.get_mut(animator) {
         player.play(idle).repeat();
-        // These follow the step cycle instead of the clock.
-        player.play(walk).pause().set_weight(0.0);
-        player.play(jog).pause().set_weight(0.0);
+        player.play(guard).repeat().set_weight(0.0);
+        // The rest follow the step cycle or the simulation, not the clock.
+        for clip in [walk, jog, swing, hurt, fall] {
+            player.play(clip).pause().set_weight(0.0);
+        }
     }
     commands
         .entity(animator)
@@ -201,6 +221,12 @@ fn rig_model(
         idle,
         walk,
         jog,
+        guard,
+        swing,
+        hurt,
+        fall,
+        action: None,
+        action_weight: 0.0,
         spine,
         speed: 0.0,
         phase: 0.0,
@@ -232,17 +258,60 @@ fn tint_others(
     }
 }
 
+/// Puts a sword in the right hand of anyone who carries a weapon.
+fn arm_model(
+    ready: On<WorldInstanceReady>,
+    models: Query<&ModelOf>,
+    armed: Query<(), With<Weapon>>,
+    tree: ModelTree,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+) {
+    let model = ready.event().entity;
+    if !models.get(model).is_ok_and(|of| armed.contains(of.0)) {
+        return;
+    }
+    let Some(hand) = tree.children.iter_descendants(model).find(|&part| {
+        tree.names
+            .get(part)
+            .is_ok_and(|n| n.as_str() == "DEF-hand.R")
+    }) else {
+        return;
+    };
+    let steel = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.80, 0.83, 0.88),
+        metallic: 0.6,
+        perceptual_roughness: 0.3,
+        ..default()
+    });
+    let grip = materials.add(Color::srgb(0.18, 0.08, 0.06));
+    // In the hand's space the fist closes around Z, and Y leads the cut.
+    let palm = Vec3::new(0.0, 0.09, 0.0);
+    for (size, along, material) in [
+        (Vec3::new(0.028, 0.034, 0.22), 0.0, &grip),
+        (Vec3::new(0.035, 0.14, 0.03), 0.12, &grip),
+        (Vec3::new(0.012, 0.045, 0.85), 0.55, &steel),
+    ] {
+        commands.entity(hand).with_child((
+            Mesh3d(meshes.add(Cuboid::from_size(size))),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(palm + Vec3::Z * along),
+        ));
+    }
+}
+
 fn animate_gait(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     settings: Res<GaitSettings>,
-    characters: Query<(&Velocity, &Facing, &PreviousFacing)>,
+    characters: Query<(&Velocity, &Facing, &PreviousFacing, Has<Weapon>)>,
     mut rigs: Query<&mut Rig>,
     mut players: Query<&mut AnimationPlayer>,
 ) {
     let dt = time.delta_secs();
     for mut rig in &mut rigs {
-        let Ok((velocity, facing, previous_facing)) = characters.get(rig.character) else {
+        let Ok((velocity, facing, previous_facing, armed)) = characters.get(rig.character) else {
             continue;
         };
         let Ok(mut player) = players.get_mut(rig.animator) else {
@@ -262,7 +331,8 @@ fn animate_gait(
         let gait = settings.gait(rig.speed);
         rig.phase = (rig.phase + gait.cadence * dt).rem_euclid(1.0);
         for (clip, weight, seconds) in [
-            (rig.idle, gait.idle, None),
+            (rig.idle, if armed { 0.0 } else { gait.idle }, None),
+            (rig.guard, if armed { gait.idle } else { 0.0 }, None),
             (rig.walk, gait.walk, Some(settings.walk_seconds)),
             (rig.jog, gait.jog, Some(settings.jog_seconds)),
         ] {
@@ -272,6 +342,73 @@ fn animate_gait(
             playing.set_weight(weight);
             if let Some(seconds) = seconds {
                 playing.seek_to(rig.phase * seconds);
+            }
+        }
+    }
+}
+
+/// Fades between moving about and the current action. The simulation decides
+/// how far along the action is, so what is seen is what hits.
+fn animate_action(
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    characters: Query<(&Action, &HitPause)>,
+    mut rigs: Query<&mut Rig>,
+    mut players: Query<&mut AnimationPlayer>,
+) {
+    /// Actions take over quickly and let go gently.
+    const FADE_IN: f32 = 30.0;
+    const FADE_OUT: f32 = 10.0;
+
+    for mut rig in &mut rigs {
+        let Ok((action, pause)) = characters.get(rig.character) else {
+            continue;
+        };
+        let Ok(mut player) = players.get_mut(rig.animator) else {
+            continue;
+        };
+
+        let current = match action {
+            Action::Free => None,
+            Action::Swinging { elapsed, .. } => Some((rig.swing, *elapsed)),
+            Action::Staggered { elapsed, .. } => Some((rig.hurt, *elapsed)),
+            Action::Dead { elapsed, .. } => Some((rig.fall, *elapsed)),
+        };
+        let (target, rate) = if current.is_some() {
+            (1.0, FADE_IN)
+        } else {
+            (0.0, FADE_OUT)
+        };
+        rig.action_weight
+            .smooth_nudge(&target, rate, time.delta_secs());
+
+        if let Some((clip, elapsed)) = current {
+            rig.action = Some(clip);
+            // Between ticks, show the way from the last tick to this one.
+            let behind = if pause.0 > 0.0 {
+                0.0
+            } else {
+                fixed.timestep().as_secs_f32() * (1.0 - fixed.overstep_fraction())
+            };
+            if let Some(playing) = player.animation_mut(clip) {
+                playing.seek_to((elapsed - behind).max(0.0));
+            }
+        }
+
+        let weight = rig.action_weight;
+        for clip in [rig.idle, rig.guard, rig.walk, rig.jog] {
+            if let Some(playing) = player.animation_mut(clip) {
+                let shown = playing.weight() * (1.0 - weight);
+                playing.set_weight(shown);
+            }
+        }
+        for clip in [rig.swing, rig.hurt, rig.fall] {
+            if let Some(playing) = player.animation_mut(clip) {
+                playing.set_weight(if rig.action == Some(clip) {
+                    weight
+                } else {
+                    0.0
+                });
             }
         }
     }

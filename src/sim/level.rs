@@ -6,7 +6,7 @@ use std::f32::consts::PI;
 use avian3d::prelude::{Collider, RigidBody, Rotation};
 use bevy::prelude::*;
 
-use super::{Bystander, Player, Position};
+use super::{Bystander, Player, Position, Revives, Weapon};
 
 /// The floor: a rectangle centred on the origin with its surface at `y = 0`.
 /// Nobody can leave it.
@@ -142,11 +142,15 @@ pub(super) fn spawn_level(mut commands: Commands, platform: Res<Platform>, level
         ));
     }
 
-    commands.spawn((Player, Name::new("Player")));
+    commands.spawn((Player, Weapon::sword(), Name::new("Player")));
     for &place in &level.bystanders {
         commands.spawn((
             Bystander::default(),
             Position(place),
+            Revives {
+                after: 4.0,
+                home: place,
+            },
             Name::new("Bystander"),
         ));
     }

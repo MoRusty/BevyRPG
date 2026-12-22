@@ -5,6 +5,7 @@
 //! this module uses ours, which is at the feet.
 
 mod collision;
+mod combat;
 mod level;
 mod movement;
 mod orientation;
@@ -13,6 +14,10 @@ use avian3d::{PhysicsPlugins, physics_transform::PhysicsTransformConfig};
 use bevy::prelude::*;
 
 pub use collision::{Footing, GroundRules};
+pub use combat::{
+    Action, AttackIntent, CombatRules, Commitment, Drive, Health, Hit, HitPause, Revives, Stamina,
+    Weapon,
+};
 pub use level::{Level, Platform, Shape, Solid};
 pub use movement::{Body, Handling, MoveIntent, MoveSpeed, Position, PreviousPosition, Velocity};
 pub use orientation::{
@@ -37,6 +42,8 @@ impl Plugin for SimPlugin {
             .init_resource::<Platform>()
             .init_resource::<Level>()
             .init_resource::<GroundRules>()
+            .init_resource::<CombatRules>()
+            .add_message::<Hit>()
             .add_observer(collision::embody)
             .add_systems(Startup, level::spawn_level)
             .add_systems(
@@ -44,10 +51,14 @@ impl Plugin for SimPlugin {
                 (
                     movement::remember_pose,
                     watch_player,
+                    combat::advance,
                     orientation::orient,
                     movement::accelerate,
                     collision::move_bodies,
                     collision::place_colliders,
+                    combat::strike,
+                    combat::settle_corpses,
+                    combat::revive,
                 )
                     .chain(),
             );
@@ -71,7 +82,13 @@ impl Plugin for SimPlugin {
     MoveSpeed,
     Handling,
     Body,
-    Footing
+    Footing,
+    Health,
+    Stamina,
+    Action,
+    AttackIntent,
+    HitPause,
+    Commitment
 )]
 pub struct Character;
 

@@ -53,6 +53,7 @@ pub struct Actions {
     pub drag_rotate: bool,
     pub look: bool,
     pub toggle_camera: bool,
+    pub attack: bool,
     /// Where the mouse is in the window, in logical pixels.
     pub cursor: Option<Vec2>,
 }
@@ -72,6 +73,7 @@ pub struct Bindings {
     pub toggle_camera: KeyCode,
     pub drag_rotate: MouseButton,
     pub look: MouseButton,
+    pub attack: MouseButton,
 }
 
 impl Default for Bindings {
@@ -90,6 +92,7 @@ impl Default for Bindings {
             toggle_camera: KeyCode::Tab,
             drag_rotate: MouseButton::Middle,
             look: MouseButton::Right,
+            attack: MouseButton::Left,
         }
     }
 }
@@ -143,6 +146,7 @@ fn read_devices(
         drag_rotate: mouse.buttons.pressed(bindings.drag_rotate),
         look: mouse.buttons.pressed(bindings.look),
         toggle_camera: keys.just_pressed(bindings.toggle_camera),
+        attack: mouse.buttons.just_pressed(bindings.attack),
         cursor: window.single().ok().and_then(Window::cursor_position),
     };
 }

@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
 
-use super::MoveIntent;
+use super::{Commitment, MoveIntent};
 
 /// The way the feet and hips point, as a turn in radians about +Y. Zero is
 /// along -Z, matching Bevy's forward.
@@ -114,16 +114,25 @@ pub(super) fn orient(
         &MoveIntent,
         &LookIntent,
         &Agility,
+        &Commitment,
     )>,
 ) {
     let dt = time.delta_secs();
-    for (mut facing, mut twist, mut footwork, movement, look, agility) in &mut characters {
+    for (mut facing, mut twist, mut footwork, movement, look, agility, commitment) in
+        &mut characters
+    {
         let look = look
             .0
             .filter(|direction| *direction != Vec2::ZERO)
             .map(|direction| Facing::towards(direction).0);
 
-        let target = if movement.0 != Vec2::ZERO {
+        // A committed body squares up to its action and looks where it is going.
+        let look = commitment.0.map_or(look, |drive| Some(drive.facing));
+
+        let target = if let Some(drive) = commitment.0 {
+            *footwork = Footwork::Standing;
+            Some(drive.facing)
+        } else if movement.0 != Vec2::ZERO {
             let travel = Facing::towards(movement.0).0;
             let limit = if *footwork == Footwork::Backward {
                 agility.forward_at

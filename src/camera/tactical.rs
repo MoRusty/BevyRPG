@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 use crate::{
     input::Actions,
-    sim::{Player, Position, PreviousPosition},
+    sim::{Hit, Player, Position, PreviousPosition},
 };
 
 #[derive(Resource, Clone, Debug)]
@@ -26,6 +26,11 @@ pub struct TacticalSettings {
     pub zoom_smoothing: f32,
     /// Higher values follow the player more tightly.
     pub follow_smoothing: f32,
+    /// Metres the view jolts when the player lands or takes a blow. Zero turns
+    /// it off.
+    pub jolt: f32,
+    /// Higher values settle a jolt sooner.
+    pub jolt_fade: f32,
 }
 
 impl Default for TacticalSettings {
@@ -42,6 +47,8 @@ impl Default for TacticalSettings {
             zoom_step: 0.12,
             zoom_smoothing: 12.0,
             follow_smoothing: 12.0,
+            jolt: 0.09,
+            jolt_fade: 14.0,
         }
     }
 }
@@ -53,6 +60,8 @@ pub struct TacticalRig {
     pub distance: f32,
     pub target_distance: f32,
     pub focus: Vec3,
+    /// Metres the view is currently knocked down by.
+    pub jolt: f32,
 }
 
 impl TacticalRig {
@@ -62,6 +71,7 @@ impl TacticalRig {
             distance: settings.start_distance,
             target_distance: settings.start_distance,
             focus: Vec3::Y * settings.focus_height,
+            jolt: 0.0,
         }
     }
 
@@ -72,7 +82,7 @@ impl TacticalRig {
         let pitch = settings.near_pitch.lerp(settings.far_pitch, zoomed_out);
         let rotation = Quat::from_euler(EulerRot::YXZ, self.yaw, -pitch, 0.0);
         Transform {
-            translation: self.focus + rotation * Vec3::Z * self.distance,
+            translation: self.focus + rotation * (Vec3::Z * self.distance - Vec3::Y * self.jolt),
             rotation,
             ..default()
         }
@@ -84,11 +94,12 @@ pub(super) fn update(
     fixed: Res<Time<Fixed>>,
     actions: Res<Actions>,
     settings: Res<TacticalSettings>,
-    player: Single<(&Position, &PreviousPosition), With<Player>>,
+    mut hits: MessageReader<Hit>,
+    player: Single<(Entity, &Position, &PreviousPosition), With<Player>>,
     camera: Single<(&mut TacticalRig, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
-    let (position, previous) = *player;
+    let (player, position, previous) = *player;
     let (mut rig, mut transform) = camera.into_inner();
 
     rig.yaw += actions.rotate * settings.rotate_speed * dt;
@@ -108,6 +119,14 @@ pub(super) fn update(
         + Vec3::Y * settings.focus_height;
     rig.focus
         .smooth_nudge(&target, settings.follow_smoothing, dt);
+
+    rig.jolt.smooth_nudge(&0.0, settings.jolt_fade, dt);
+    if hits
+        .read()
+        .any(|hit| hit.attacker == player || hit.target == player)
+    {
+        rig.jolt = settings.jolt;
+    }
 
     *transform = rig.transform(&settings);
 }

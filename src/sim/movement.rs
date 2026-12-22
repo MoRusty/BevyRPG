@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::{Facing, Footwork, PreviousFacing, PreviousTwist, Twist};
+use super::{Commitment, Facing, Footwork, PreviousFacing, PreviousTwist, Twist};
 
 /// Where the character's feet are. This is the authoritative position.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
@@ -46,6 +46,9 @@ pub struct Handling {
     pub braking: f32,
     /// Fraction of top speed when walking backwards.
     pub backward_speed: f32,
+    /// Metres per second gained or lost each second when an action such as a
+    /// lunge takes over.
+    pub commitment: f32,
 }
 
 impl Default for Handling {
@@ -54,6 +57,7 @@ impl Default for Handling {
             acceleration: 25.0,
             braking: 35.0,
             backward_speed: 0.6,
+            commitment: 80.0,
         }
     }
 }
@@ -103,9 +107,22 @@ pub(super) fn remember_pose(
 
 pub(super) fn accelerate(
     time: Res<Time>,
-    mut movers: Query<(&mut Velocity, &MoveIntent, &MoveSpeed, &Handling, &Footwork)>,
+    mut movers: Query<(
+        &mut Velocity,
+        &MoveIntent,
+        &MoveSpeed,
+        &Handling,
+        &Footwork,
+        &Commitment,
+    )>,
 ) {
-    for (mut velocity, intent, speed, handling, footwork) in &mut movers {
+    for (mut velocity, intent, speed, handling, footwork, commitment) in &mut movers {
+        if let Some(drive) = commitment.0 {
+            velocity.0 = velocity
+                .0
+                .move_towards(drive.velocity, handling.commitment * time.delta_secs());
+            continue;
+        }
         let top_speed = match footwork {
             Footwork::Backward => speed.0 * handling.backward_speed,
             _ => speed.0,

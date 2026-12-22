@@ -55,12 +55,17 @@ pub(super) fn embody(
     let Ok((body, position)) = bodies.get(entity) else {
         return;
     };
-    commands.entity(entity).insert((
+    commands.entity(entity).insert(solid_body(body, *position));
+}
+
+/// What makes a character solid.
+pub(super) fn solid_body(body: &Body, position: Position) -> impl Bundle {
+    (
         RigidBody::Kinematic,
         // Thinner by the skin, so that feet rest exactly on the ground.
         Collider::capsule(body.radius - SKIN, body.height - 2.0 * body.radius),
-        avian3d::prelude::Position(body.centre(*position)),
-    ));
+        avian3d::prelude::Position(body.centre(position)),
+    )
 }
 
 pub(super) fn move_bodies(

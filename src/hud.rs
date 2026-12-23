@@ -1,21 +1,38 @@
-//! Bars for health and stamina: the player's in the corner, and one over
-//! anyone else who has been hurt.
+//! What the player has left: health, stamina, posture and qi in the corner,
+//! what each technique costs, and bars over anyone else who has been hurt or
+//! shaken.
 
 use bevy::prelude::*;
 
-use crate::sim::{Action, Body, Health, Player, Position, Stamina};
+use crate::sim::{
+    Action, Body, Health, Opening, Player, Position, Posture, Qi, Stagger, Stamina, Weapon,
+};
 
-const HEALTH: Color = Color::srgb(0.78, 0.18, 0.16);
-const STAMINA: Color = Color::srgb(0.35, 0.68, 0.32);
-const BACKING: Color = Color::srgba(0.03, 0.03, 0.05, 0.75);
+const HEALTH: Color = Color::srgb(0.72, 0.13, 0.12);
+const STAMINA: Color = Color::srgb(0.36, 0.60, 0.34);
+const POSTURE: Color = Color::srgb(0.95, 0.68, 0.20);
+const QI: Color = Color::srgb(0.35, 0.92, 0.85);
+const BACKING: Color = Color::srgba(0.02, 0.02, 0.04, 0.72);
+const INK: Color = Color::srgba(0.95, 0.93, 0.86, 0.9);
 
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(give_bar)
-            .add_systems(Startup, (spawn_player_bars, spawn_move_list))
-            .add_systems(Update, (fill_player_bars, place_bars));
+            .add_systems(
+                Startup,
+                (
+                    spawn_player_bars,
+                    spawn_techniques,
+                    spawn_move_list,
+                    spawn_prompt,
+                ),
+            )
+            .add_systems(
+                Update,
+                (fill_player_bars, light_techniques, place_bars, prompt),
+            );
     }
 }
 
@@ -23,6 +40,9 @@ impl Plugin for HudPlugin {
 enum Gauge {
     Health,
     Stamina,
+    Posture,
+    /// One breath of qi, counted from zero.
+    Breath(usize),
 }
 
 /// Floats over this character.
@@ -30,8 +50,11 @@ enum Gauge {
 struct BarOver(Entity);
 
 /// The coloured part of a floating bar.
-#[derive(Component)]
-struct Fill;
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Fill {
+    Health,
+    Posture,
+}
 
 fn bar(width: f32, height: f32) -> impl Bundle {
     (
@@ -56,22 +79,108 @@ fn fill(color: Color) -> impl Bundle {
     )
 }
 
+/// One breath of qi: a jewel that fills up.
+fn breath(index: usize) -> impl Bundle {
+    (
+        Node {
+            width: Val::Px(20.0),
+            height: Val::Px(20.0),
+            padding: UiRect::all(Val::Px(3.0)),
+            align_items: AlignItems::FlexEnd,
+            ..default()
+        },
+        UiTransform::from_rotation(Rot2::degrees(45.0)),
+        BackgroundColor(BACKING),
+        children![(Gauge::Breath(index), fill(QI))],
+    )
+}
+
 fn spawn_player_bars(mut commands: Commands) {
     commands.spawn((
         Name::new("Player bars"),
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(24.0),
-            bottom: Val::Px(24.0),
+            left: Val::Px(28.0),
+            bottom: Val::Px(28.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(6.0),
             ..default()
         },
         children![
-            (bar(280.0, 18.0), children![(Gauge::Health, fill(HEALTH))]),
-            (bar(220.0, 12.0), children![(Gauge::Stamina, fill(STAMINA))]),
+            (
+                Node {
+                    column_gap: Val::Px(14.0),
+                    margin: UiRect::new(Val::Px(6.0), Val::ZERO, Val::ZERO, Val::Px(8.0)),
+                    ..default()
+                },
+                children![breath(0), breath(1), breath(2)],
+            ),
+            (bar(300.0, 16.0), children![(Gauge::Health, fill(HEALTH))]),
+            (bar(230.0, 10.0), children![(Gauge::Stamina, fill(STAMINA))]),
+            (bar(230.0, 7.0), children![(Gauge::Posture, fill(POSTURE))]),
         ],
     ));
+}
+
+/// What one technique is called, dimmed while there is not enough qi for it.
+#[derive(Component)]
+struct Technique(usize);
+
+const TECHNIQUES: [(&str, &str, usize); 4] = [
+    ("1", "Moon Tide", Weapon::TIDE),
+    ("2", "Falling Lotus", Weapon::LOTUS),
+    ("3", "Heaven Splitter", Weapon::HEAVEN),
+    ("4", "Myriad Swords", Weapon::MYRIAD),
+];
+
+fn spawn_techniques(mut commands: Commands) {
+    let costs = Weapon::sword();
+    commands
+        .spawn((
+            Name::new("Techniques"),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(24.0),
+                bottom: Val::Px(26.0),
+                column_gap: Val::Px(8.0),
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            for (key, name, attack) in TECHNIQUES {
+                let breaths = costs.attack(attack).qi as usize;
+                row.spawn((
+                    Technique(attack),
+                    Node {
+                        min_width: Val::Px(128.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                        border: UiRect::bottom(Val::Px(2.0)),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                    BackgroundColor(BACKING),
+                    BorderColor::all(QI),
+                    children![
+                        words(format!("{key}   {name}"), 14.0),
+                        words(
+                            format!("{breaths} breath{}", if breaths == 1 { "" } else { "s" }),
+                            11.0
+                        ),
+                    ],
+                ));
+            }
+        });
+}
+
+fn words(text: String, size: f32) -> impl Bundle {
+    (
+        Text::new(text),
+        TextFont {
+            font_size: FontSize::Px(size),
+            ..default()
+        },
+        TextColor(INK),
+    )
 }
 
 /// Which keys do what, as long as there is no menu to look it up in.
@@ -81,37 +190,94 @@ fn spawn_move_list(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(24.0),
-            bottom: Val::Px(24.0),
+            top: Val::Px(20.0),
             padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
             ..default()
         },
         BackgroundColor(BACKING),
-        children![(
-            Text::new(
-                "R  Stab dash\nF  Leaping slash\nC  Sword wave\n\
-                 Left / right mouse  Slash / parry\n\
-                 Shift / Space / Ctrl  Roll / jump / duck",
-            ),
-            TextFont {
-                font_size: FontSize::Px(13.0),
-                ..default()
-            },
-            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
+        children![words(
+            "Left / right mouse  Slash / parry\n\
+             R  Stab dash     F  Leaping slash     C  Sword wave\n\
+             Shift / Space / Ctrl  Roll / jump / duck\n\
+             Hit, parry and narrowly dodge to gather qi"
+                .to_owned(),
+            12.0,
         )],
     ));
 }
 
+/// Shows up when someone can be finished.
+#[derive(Component)]
+struct Prompt;
+
+fn spawn_prompt(mut commands: Commands) {
+    commands.spawn((
+        Prompt,
+        Name::new("Execute prompt"),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            top: Val::Percent(80.0),
+            margin: UiRect::left(Val::Px(-82.0)),
+            padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.22, 0.01, 0.02, 0.85)),
+        BorderColor::all(Color::srgb(0.9, 0.25, 0.18)),
+        Visibility::Hidden,
+        children![words("Left mouse  Execute".to_owned(), 15.0)],
+    ));
+}
+
+fn prompt(
+    player: Single<(&Opening, &Action), With<Player>>,
+    mut prompt: Single<&mut Visibility, With<Prompt>>,
+) {
+    let (opening, action) = *player;
+    let busy = matches!(action, Action::Dead { .. } | Action::Swinging { .. });
+    let shown = opening.0.is_some() && !busy;
+    prompt.set_if_neq(if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+}
+
 fn fill_player_bars(
-    player: Single<(&Health, &Stamina), With<Player>>,
+    player: Single<(&Health, &Stamina, &Posture, &Qi), With<Player>>,
     mut gauges: Query<(&Gauge, &mut Node)>,
 ) {
-    let (health, stamina) = *player;
+    let (health, stamina, posture, qi) = *player;
     for (gauge, mut node) in &mut gauges {
-        let full = match gauge {
+        let share = match gauge {
             Gauge::Health => health.current / health.max,
             Gauge::Stamina => stamina.current / stamina.max,
+            Gauge::Posture => posture.shaken / posture.max,
+            Gauge::Breath(index) => {
+                node.height = Val::Percent((qi.current - *index as f32).clamp(0.0, 1.0) * 100.0);
+                continue;
+            }
         };
-        node.width = Val::Percent(full * 100.0);
+        node.width = Val::Percent(share * 100.0);
+    }
+}
+
+fn light_techniques(
+    player: Single<(&Qi, &Weapon), With<Player>>,
+    mut techniques: Query<(&Technique, &mut BorderColor, &Children)>,
+    mut texts: Query<&mut TextColor>,
+) {
+    let (qi, weapon) = *player;
+    for (technique, mut border, children) in &mut techniques {
+        let ready = qi.current >= weapon.attack(technique.0).qi;
+        let alpha = if ready { 1.0 } else { 0.3 };
+        border.set_if_neq(BorderColor::all(QI.with_alpha(alpha)));
+        for &child in children {
+            if let Ok(mut colour) = texts.get_mut(child) {
+                colour.set_if_neq(TextColor(INK.with_alpha(alpha)));
+            }
+        }
     }
 }
 
@@ -124,46 +290,89 @@ fn give_bar(added: On<Add<Health>>, players: Query<(), With<Player>>, mut comman
         BarOver(character),
         Node {
             position_type: PositionType::Absolute,
-            width: Val::Px(70.0),
-            height: Val::Px(9.0),
+            width: Val::Px(84.0),
+            height: Val::Px(15.0),
             padding: UiRect::all(Val::Px(2.0)),
+            row_gap: Val::Px(2.0),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
             ..default()
         },
         BackgroundColor(BACKING),
         Visibility::Hidden,
-        children![(Fill, fill(HEALTH))],
+        children![
+            (
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(6.0),
+                    ..default()
+                },
+                children![(Fill::Health, fill(HEALTH))],
+            ),
+            // Grows from the middle outwards.
+            (
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(3.0),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                children![(Fill::Posture, fill(POSTURE))],
+            ),
+        ],
     ));
 }
 
 fn place_bars(
     camera: Single<(&Camera, &GlobalTransform)>,
-    characters: Query<(&Position, &Body, &Health, &Action)>,
-    mut bars: Query<(&BarOver, &mut Node, &mut Visibility, &Children), Without<Fill>>,
-    mut fills: Query<&mut Node, With<Fill>>,
+    characters: Query<(&Position, &Body, &Health, &Posture, &Action)>,
+    mut bars: Query<(Entity, &BarOver, &mut Node, &mut Visibility), Without<Fill>>,
+    children: Query<&Children>,
+    mut fills: Query<(&Fill, &mut Node)>,
 ) {
     let (camera, camera_transform) = *camera;
-    for (over, mut node, mut visibility, children) in &mut bars {
+    for (bar, over, mut node, mut visibility) in &mut bars {
         let spot = characters
             .get(over.0)
             .ok()
-            .filter(|(_, _, health, action)| {
-                health.current < health.max && !matches!(action, Action::Dead { .. })
+            .filter(|(_, _, health, posture, action)| {
+                (health.current < health.max || posture.shaken > 0.0)
+                    && !matches!(action, Action::Dead { .. })
             })
-            .and_then(|(position, body, health, _)| {
+            .and_then(|(position, body, health, posture, action)| {
                 let above = position.0 + Vec3::Y * (body.height + 0.25);
                 let spot = camera.world_to_viewport(camera_transform, above).ok()?;
-                Some((spot, health.current / health.max))
+                let broken = matches!(
+                    action,
+                    Action::Staggered {
+                        cause: Stagger::Broken,
+                        ..
+                    }
+                );
+                let shaken = if broken {
+                    1.0
+                } else {
+                    posture.shaken / posture.max
+                };
+                Some((spot, health.current / health.max, shaken))
             });
-        let Some((spot, full)) = spot else {
-            *visibility = Visibility::Hidden;
+        let Some((spot, health, shaken)) = spot else {
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
-        *visibility = Visibility::Inherited;
-        node.left = Val::Px(spot.x - 35.0);
+        visibility.set_if_neq(Visibility::Inherited);
+        node.left = Val::Px(spot.x - 42.0);
         node.top = Val::Px(spot.y);
-        for &child in children {
-            if let Ok(mut fill) = fills.get_mut(child) {
-                fill.width = Val::Percent(full * 100.0);
+        for part in children.iter_descendants(bar) {
+            if let Ok((fill, mut node)) = fills.get_mut(part) {
+                node.width = Val::Percent(
+                    100.0
+                        * if *fill == Fill::Health {
+                            health
+                        } else {
+                            shaken
+                        },
+                );
             }
         }
     }

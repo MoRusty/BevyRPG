@@ -4,7 +4,8 @@
 use bevy::prelude::*;
 
 use super::{
-    poses::{Clip, Joint},
+    poses::{Clip, Joint, Joints},
+    swords::Volley,
     waves::{Wave, WaveKind},
 };
 
@@ -13,6 +14,8 @@ use super::{
 pub struct Weapon {
     pub attacks: &'static [Attack],
     pub parry: Parry,
+    /// The swing that finishes someone whose posture is broken.
+    pub finisher: Option<usize>,
 }
 
 /// What strikes: everything between two joints, and the metres from the middle
@@ -26,6 +29,10 @@ pub struct Attack {
     /// Whether it is too much to be knocked aside.
     pub unstoppable: bool,
     pub stamina: f32,
+    /// Breaths of qi that it takes. Only what takes none gathers any.
+    pub qi: f32,
+    /// Metres by which qi lengthens its edges.
+    pub reach: f32,
     /// Playing speeds, each up to a time. Slow while winding up, then quick.
     pub rates: &'static [(f32, f32)],
     /// What is dangerous during its cuts.
@@ -33,6 +40,8 @@ pub struct Attack {
     pub cuts: &'static [Cut],
     /// Waves of qi or wind that it sends off, and when.
     pub throws: &'static [(f32, Wave)],
+    /// Swords of qi that it calls, and when.
+    pub volley: Option<(f32, Volley)>,
     /// Metres stepped forward while winding up, besides what the clip travels.
     /// Keeps up with a victim who was just driven back.
     pub step_in: f32,
@@ -106,16 +115,27 @@ impl Attack {
         clip: Clip::Idle,
         unstoppable: false,
         stamina: 0.0,
+        qi: 0.0,
+        reach: 0.0,
         rates: &[],
         edges: &[],
         cuts: &[],
         throws: &[],
+        volley: None,
         step_in: 0.0,
         chain_at: 0.0,
         next: 0,
         recover_at: 0.0,
         free_at: 0.0,
     };
+
+    /// Where one of its edges is, qi and all. Only a blade grows longer.
+    pub fn edge(&self, joints: &Joints, from: Joint, to: Joint) -> (Vec3, Vec3) {
+        let longer = if to == Joint::Tip { self.reach } else { 0.0 };
+        let (from, to) = (joints[from as usize], joints[to as usize]);
+        (from, to + (to - from).normalize_or_zero() * longer)
+    }
+
     pub fn rate(&self, time: f32) -> f32 {
         self.rates
             .iter()
@@ -132,6 +152,7 @@ impl Attack {
     pub fn strikes_at(&self) -> f32 {
         let cuts = self.cuts.iter().map(|cut| cut.from);
         cuts.chain(self.throws.iter().map(|(at, _)| *at))
+            .chain(self.volley.iter().map(|(at, volley)| at + volley.hover))
             .reduce(f32::min)
             .unwrap_or_default()
     }
@@ -152,6 +173,16 @@ impl Weapon {
     pub const LEAP: usize = 5;
     /// A rising slash whose qi flies on ahead.
     pub const WAVE: usize = 6;
+    /// Three great waves: rising, level and falling.
+    pub const TIDE: usize = 7;
+    /// Two turns with a long edge of qi, through everyone around.
+    pub const LOTUS: usize = 8;
+    /// A leap, and a blade of qi as long as a house brought down.
+    pub const HEAVEN: usize = 9;
+    /// Swords out of thin air.
+    pub const MYRIAD: usize = 10;
+    /// For someone whose posture is broken.
+    pub const EXECUTION: usize = 11;
 
     pub fn sword() -> Self {
         const LIGHT: Cut = Cut {
@@ -160,7 +191,17 @@ impl Weapon {
             force: Force::new(20.0, 0.5, 4.5, false),
         };
         const BLADE: &[Edge] = &[(Joint::Hilt, Joint::Tip, 0.02)];
-        const SWORD: [Attack; 7] = [
+        const TIDE: Wave = Wave {
+            kind: WaveKind::Sword,
+            ends: (Vec2::new(0.9, 0.35), Vec2::new(-0.9, 2.6)),
+            girth: 0.10,
+            start: 0.6,
+            speed: 17.0,
+            range: 13.0,
+            spread: 0.05,
+            force: Force::new(20.0, 0.6, 5.0, false),
+        };
+        const SWORD: [Attack; 12] = [
             Attack {
                 clip: Clip::SlashRising,
                 stamina: 16.0,
@@ -277,10 +318,195 @@ impl Weapon {
                         force: Force::new(22.0, 0.55, 5.0, false),
                     },
                 )],
+                qi: 0.5,
                 chain_at: 0.45,
                 next: Weapon::LEVEL,
                 recover_at: 0.40,
                 free_at: 0.62,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::MoonTide,
+                unstoppable: true,
+                stamina: 20.0,
+                qi: 1.0,
+                reach: 0.4,
+                rates: &[
+                    (0.24, 0.75),
+                    (0.46, 1.05),
+                    (0.66, 0.95),
+                    (1.12, 0.95),
+                    (1.30, 1.05),
+                    (9.0, 1.15),
+                ],
+                edges: BLADE,
+                cuts: &[
+                    Cut {
+                        from: 0.26,
+                        to: 0.40,
+                        force: Force::new(12.0, 0.5, 4.0, false),
+                    },
+                    Cut {
+                        from: 0.69,
+                        to: 0.83,
+                        force: Force::new(12.0, 0.5, 4.0, false),
+                    },
+                    Cut {
+                        from: 1.18,
+                        to: 1.29,
+                        force: Force::new(20.0, 0.9, 8.0, true),
+                    },
+                ],
+                throws: &[
+                    (0.33, TIDE),
+                    // Level, at the height of a neck: it can be ducked.
+                    (
+                        0.76,
+                        Wave {
+                            ends: (Vec2::new(1.5, 1.42), Vec2::new(-1.5, 1.42)),
+                            ..TIDE
+                        },
+                    ),
+                    (
+                        1.25,
+                        Wave {
+                            ends: (Vec2::new(0.02, 0.1), Vec2::new(-0.02, 3.4)),
+                            speed: 22.0,
+                            range: 17.0,
+                            spread: 0.0,
+                            force: Force::new(36.0, 1.0, 11.0, true),
+                            ..TIDE
+                        },
+                    ),
+                ],
+                chain_at: 1.55,
+                next: Weapon::RISING,
+                recover_at: 1.45,
+                free_at: 1.70,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::Lotus,
+                unstoppable: true,
+                stamina: 20.0,
+                qi: 1.0,
+                reach: 1.5,
+                rates: &[(0.30, 0.80), (0.92, 1.0), (1.30, 0.95), (9.0, 1.25)],
+                edges: BLADE,
+                cuts: &[
+                    Cut {
+                        from: 0.33,
+                        to: 0.62,
+                        force: Force::new(24.0, 0.65, 3.0, false),
+                    },
+                    Cut {
+                        from: 0.62,
+                        to: 0.92,
+                        force: Force::new(34.0, 1.0, 11.0, true),
+                    },
+                ],
+                chain_at: 1.35,
+                next: Weapon::RISING,
+                recover_at: 1.20,
+                free_at: 1.45,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::HeavenSplitter,
+                unstoppable: true,
+                stamina: 25.0,
+                qi: 2.0,
+                // The landing crushes whoever ran in underneath.
+                reach: 5.5,
+                rates: &[
+                    (0.30, 0.85),
+                    (0.86, 1.05),
+                    (1.02, 0.55),
+                    (1.20, 1.0),
+                    (1.75, 1.0),
+                    (9.0, 1.25),
+                ],
+                edges: &[
+                    (Joint::Hilt, Joint::Tip, 0.14),
+                    (Joint::Hips, Joint::FootL, 1.2),
+                ],
+                cuts: &[Cut {
+                    from: 1.06,
+                    to: 1.20,
+                    force: Force::new(110.0, 1.0, 13.0, true),
+                }],
+                throws: &[(
+                    1.19,
+                    Wave {
+                        // Runs on along the ground from where the point struck.
+                        ends: (Vec2::new(0.02, 0.05), Vec2::new(-0.02, 2.2)),
+                        girth: 0.35,
+                        start: 6.5,
+                        speed: 30.0,
+                        range: 18.0,
+                        spread: 0.0,
+                        force: Force::new(40.0, 0.9, 10.0, true),
+                        ..TIDE
+                    },
+                )],
+                chain_at: 1.95,
+                next: Weapon::RISING,
+                recover_at: 1.75,
+                free_at: 2.05,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::MyriadSwords,
+                stamina: 15.0,
+                qi: 3.0,
+                rates: &[(2.10, 1.0), (9.0, 1.3)],
+                volley: Some((
+                    0.45,
+                    Volley {
+                        count: 16,
+                        hover: 0.75,
+                        apart: 0.055,
+                        speed: 27.0,
+                        turning: 5.5,
+                        range: 20.0,
+                        lasts: 1.6,
+                        force: Force::new(15.0, 0.4, 2.0, false),
+                    },
+                )),
+                chain_at: 2.30,
+                next: Weapon::RISING,
+                recover_at: 2.15,
+                free_at: 2.40,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::Execution,
+                unstoppable: true,
+                rates: &[
+                    (0.21, 0.85),
+                    (0.32, 1.1),
+                    (0.66, 0.85),
+                    (1.05, 1.0),
+                    (1.4, 0.85),
+                    (9.0, 1.1),
+                ],
+                edges: &[(Joint::Hilt, Joint::Tip, 0.05)],
+                cuts: &[
+                    Cut {
+                        from: 0.22,
+                        to: 0.32,
+                        force: Force::new(40.0, 0.9, 0.5, false),
+                    },
+                    Cut {
+                        from: 0.74,
+                        to: 1.02,
+                        force: Force::new(80.0, 1.0, 11.0, true),
+                    },
+                ],
+                chain_at: 1.60,
+                next: Weapon::RISING,
+                recover_at: 1.35,
+                free_at: 1.70,
                 ..Attack::PLAIN
             },
         ];
@@ -292,6 +518,7 @@ impl Weapon {
                 done_at: 0.50,
                 cover: 75_f32.to_radians(),
             },
+            finisher: Some(Weapon::EXECUTION),
         }
     }
 
@@ -339,6 +566,7 @@ impl Weapon {
         Self {
             attacks: &JAWS,
             parry: Parry::NONE,
+            finisher: None,
         }
     }
 
@@ -387,6 +615,7 @@ impl Weapon {
         Self {
             attacks: &HORNS,
             parry: Parry::NONE,
+            finisher: None,
         }
     }
 
@@ -435,6 +664,7 @@ impl Weapon {
         Self {
             attacks: &BAT,
             parry: Parry::NONE,
+            finisher: None,
         }
     }
 
@@ -491,6 +721,7 @@ impl Weapon {
         Self {
             attacks: &SPIDER,
             parry: Parry::NONE,
+            finisher: None,
         }
     }
 
@@ -586,6 +817,7 @@ impl Weapon {
         Self {
             attacks: &DRAGON,
             parry: Parry::NONE,
+            finisher: None,
         }
     }
 

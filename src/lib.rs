@@ -5,6 +5,7 @@ pub mod hud;
 pub mod input;
 pub mod player_control;
 pub mod sim;
+pub mod sound;
 pub mod view;
 
 use bevy::prelude::*;
@@ -21,6 +22,7 @@ impl Plugin for GamePlugin {
             player_control::PlayerControlPlugin,
             view::ViewPlugin,
             hud::HudPlugin,
+            sound::SoundPlugin,
         ));
     }
 }

@@ -1,8 +1,9 @@
 use bevy::prelude::*;
 
+use super::cinema::Framing;
 use crate::{
     input::Actions,
-    sim::{Hit, Parried, Player, Position, PreviousPosition},
+    sim::{Broken, Hit, LookIntent, Parried, Player, Position, PreviousPosition},
 };
 
 #[derive(Resource, Clone, Debug)]
@@ -96,6 +97,8 @@ pub struct TacticalRig {
     pub target_distance: f32,
     pub focus: Vec3,
     pub jolt: Jolt,
+    /// How the current moment asks the camera to stand.
+    pub framing: Framing,
 }
 
 impl TacticalRig {
@@ -106,6 +109,7 @@ impl TacticalRig {
             target_distance: settings.start_distance,
             focus: Vec3::Y * settings.focus_height,
             jolt: Jolt::default(),
+            framing: Framing::default(),
         }
     }
 
@@ -114,9 +118,12 @@ impl TacticalRig {
             / (settings.max_distance - settings.min_distance))
             .clamp(0.0, 1.0);
         let pitch = settings.near_pitch.lerp(settings.far_pitch, zoomed_out);
-        let rotation = Quat::from_euler(EulerRot::YXZ, self.yaw, -pitch, 0.0);
+        // Never flatter than this, or the ground gets in the way.
+        let pitch = (pitch - self.framing.lower).max(0.2);
+        let yaw = self.yaw + self.framing.around;
+        let rotation = Quat::from_euler(EulerRot::YXZ, yaw, -pitch, 0.0);
         // Leans in a little on a heavy blow.
-        let distance = self.distance * (1.0 - 0.05 * self.jolt.shake);
+        let distance = self.distance * self.framing.distance * (1.0 - 0.05 * self.jolt.shake);
         Transform {
             translation: self.focus + self.jolt.offset + rotation * (Vec3::Z * distance),
             rotation: rotation * self.jolt.tremble(),
@@ -126,11 +133,13 @@ impl TacticalRig {
 }
 
 /// Knocks the view when the player is part of a blow, the way the blow went.
+/// Shakes on through slow motion.
 pub(super) fn jolt(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     settings: Res<TacticalSettings>,
     mut hits: MessageReader<Hit>,
     mut parries: MessageReader<Parried>,
+    mut broken: MessageReader<Broken>,
     player: Single<Entity, With<Player>>,
     mut rig: Single<&mut TacticalRig>,
 ) {
@@ -147,6 +156,11 @@ pub(super) fn jolt(
         let strength = share * hit.weight * settings.jolt;
         rig.jolt.knock(hit.direction + Vec3::NEG_Y * 0.4, strength);
     }
+    for broken in broken.read() {
+        if [broken.who, broken.by].contains(&*player) {
+            rig.jolt.knock(Vec3::NEG_Y, settings.jolt);
+        }
+    }
     for parry in parries.read() {
         if [parry.attacker, parry.defender].contains(&*player) {
             rig.jolt.knock(Vec3::NEG_Y, 0.6 * settings.jolt);
@@ -155,15 +169,15 @@ pub(super) fn jolt(
 }
 
 pub(super) fn update(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     fixed: Res<Time<Fixed>>,
     actions: Res<Actions>,
     settings: Res<TacticalSettings>,
-    player: Single<(&Position, &PreviousPosition), With<Player>>,
+    player: Single<(&Position, &PreviousPosition, &LookIntent), With<Player>>,
     camera: Single<(&mut TacticalRig, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
-    let (position, previous) = *player;
+    let (position, previous, look) = *player;
     let (mut rig, mut transform) = camera.into_inner();
 
     rig.yaw += actions.rotate * settings.rotate_speed * dt;
@@ -180,7 +194,11 @@ pub(super) fn update(
         .smooth_nudge(&target_distance, settings.zoom_smoothing, dt);
 
     let target = position.interpolated(*previous, fixed.overstep_fraction())
-        + Vec3::Y * settings.focus_height;
+        + Vec3::Y * settings.focus_height
+        + look
+            .0
+            .map_or(Vec3::ZERO, |way| Vec3::new(way.x, 0.0, way.y))
+            * rig.framing.ahead;
     rig.focus
         .smooth_nudge(&target, settings.follow_smoothing, dt);
 

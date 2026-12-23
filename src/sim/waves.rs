@@ -187,7 +187,7 @@ pub(super) fn sweep(
                     continue;
                 }
                 flying.struck.push(target);
-                blows.0.push(Blow {
+                blows.landed.push(Blow {
                     hit: Hit {
                         attacker: flying.thrower,
                         target,
@@ -201,6 +201,7 @@ pub(super) fn sweep(
                     push: flying.heading.direction() * wave.force.push,
                     heavy: wave.force.heavy,
                     parried: false,
+                    earns: false,
                 });
             }
         }

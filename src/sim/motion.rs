@@ -422,7 +422,7 @@ fn action_clip(
                 Stagger::Chest => Clip::HurtChest,
                 Stagger::Head => Clip::HurtHead,
                 Stagger::Knocked => Clip::Knockback,
-                Stagger::Parried => Clip::Reel,
+                Stagger::Parried | Stagger::Broken => Clip::Reel,
             };
             let time = if *cause == Stagger::Knocked {
                 // Down by the first, then quickly up from the second.
@@ -431,6 +431,9 @@ fn action_clip(
                 elapsed.min(DOWN)
                     + (elapsed - DOWN).max(0.0) * 1.7
                     + if *elapsed > DOWN { RISING - DOWN } else { 0.0 }
+            } else if *cause == Stagger::Broken {
+                // Sways for as long as it takes to recover.
+                *elapsed * 0.55
             } else {
                 *elapsed
             };

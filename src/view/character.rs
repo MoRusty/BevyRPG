@@ -10,13 +10,18 @@ use bevy::{
 };
 
 use crate::sim::{
-    Character, Clip, Facing, GAITS, LAYERS, Library, Motion, Play, Player, PreviousMotion,
-    PreviousTwist, Recoil, Species, Twist, Weapon,
+    Character, Clip, Facing, GAITS, LAYERS, Library, Motion, Play, PreviousMotion, PreviousTwist,
+    Recoil, Species, Twist, Weapon,
 };
 
 const MODEL: &str = "characters/mannequin/AnimationLibrary_Godot_Standard.gltf";
 
 const SWORD_CLIPS: &str = "characters/mannequin/sword.gltf";
+
+const TECHNIQUES: &str = "characters/mannequin/techniques.gltf";
+
+/// Modelled in the space of the right hand (see `tools/forge_jian.py`).
+const JIAN: &str = "weapons/jian.glb#Scene0";
 
 /// The file a human clip is in, and its place there.
 fn source(clip: Clip) -> Option<(&'static str, usize)> {
@@ -42,6 +47,11 @@ fn source(clip: Clip) -> Option<(&'static str, usize)> {
         Clip::Parry => (SWORD_CLIPS, 6),
         Clip::Reel => (SWORD_CLIPS, 7),
         Clip::Knockback => (SWORD_CLIPS, 8),
+        Clip::MoonTide => (TECHNIQUES, 0),
+        Clip::Lotus => (TECHNIQUES, 1),
+        Clip::HeavenSplitter => (TECHNIQUES, 2),
+        Clip::MyriadSwords => (TECHNIQUES, 3),
+        Clip::Execution => (TECHNIQUES, 4),
         // The rest belong to beasts.
         _ => return None,
     })
@@ -150,7 +160,6 @@ impl Look {
 pub(super) fn plugin(app: &mut App) {
     app.add_observer(dress_character)
         .add_observer(rig_model)
-        .add_observer(tint_others)
         .add_observer(arm_model)
         .add_systems(Update, play_motion)
         .add_systems(
@@ -214,10 +223,10 @@ fn dress_character(
 
 /// Lookups within a spawned model.
 #[derive(SystemParam)]
-struct ModelTree<'w, 's> {
-    children: Query<'w, 's, &'static Children>,
+pub(super) struct ModelTree<'w, 's> {
+    pub children: Query<'w, 's, &'static Children>,
     parents: Query<'w, 's, &'static ChildOf>,
-    names: Query<'w, 's, &'static Name>,
+    pub names: Query<'w, 's, &'static Name>,
 }
 
 fn rig_model(
@@ -296,49 +305,13 @@ fn rig_model(
     });
 }
 
-/// Shifts everyone but the player towards a colour, to tell people apart:
-/// blue for those who carry a weapon and brown for villagers.
-fn tint_others(
-    ready: On<WorldInstanceReady>,
-    owners: Owners,
-    players: Query<(), With<Player>>,
-    armed: Query<(), With<Weapon>>,
-    children: Query<&Children>,
-    mut parts: Query<&mut MeshMaterial3d<StandardMaterial>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let model = ready.event().entity;
-    let Some((who, Species::Human)) = owners.of(model) else {
-        return;
-    };
-    if players.contains(who) {
-        return;
-    }
-    let tint = if armed.contains(who) {
-        Color::srgb(0.15, 0.35, 0.75)
-    } else {
-        Color::srgb(0.48, 0.30, 0.14)
-    };
-    for part in children.iter_descendants(model) {
-        let Ok(mut material) = parts.get_mut(part) else {
-            continue;
-        };
-        let Some(mut tinted) = materials.get(&material.0).cloned() else {
-            continue;
-        };
-        tinted.base_color = tinted.base_color.mix(&tint, 0.7);
-        material.0 = materials.add(tinted);
-    }
-}
-
 /// Puts a sword in the right hand of anyone who carries a weapon.
 fn arm_model(
     ready: On<WorldInstanceReady>,
     owners: Owners,
     armed: Query<(), With<Weapon>>,
     tree: ModelTree,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<AssetServer>,
     mut commands: Commands,
 ) {
     let model = ready.event().entity;
@@ -355,26 +328,9 @@ fn arm_model(
     }) else {
         return;
     };
-    let steel = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.80, 0.83, 0.88),
-        metallic: 0.6,
-        perceptual_roughness: 0.3,
-        ..default()
-    });
-    let grip = materials.add(Color::srgb(0.18, 0.08, 0.06));
-    // In the hand's space the fist closes around Z, and Y leads the cut.
-    let palm = Vec3::new(0.0, 0.09, 0.0);
-    for (size, along, material) in [
-        (Vec3::new(0.028, 0.034, 0.22), 0.0, &grip),
-        (Vec3::new(0.035, 0.14, 0.03), 0.12, &grip),
-        (Vec3::new(0.012, 0.045, 0.85), 0.55, &steel),
-    ] {
-        commands.entity(hand).with_child((
-            Mesh3d(meshes.add(Cuboid::from_size(size))),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(palm + Vec3::Z * along),
-        ));
-    }
+    commands
+        .entity(hand)
+        .with_child((Name::new("Sword"), WorldAssetRoot(assets.load(JIAN))));
 }
 
 /// Shows each body between its last two ticks.

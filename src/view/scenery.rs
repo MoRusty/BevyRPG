@@ -13,7 +13,7 @@ use bevy::{
 
 use crate::sim::{Level, Player, Prop, PropKind, Shape, Solid};
 
-const SKY: Color = Color::srgb(0.44, 0.53, 0.58);
+const SKY: Color = Color::srgb(0.30, 0.33, 0.42);
 
 pub(super) fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(SKY))
@@ -30,7 +30,7 @@ fn add_fog(added: On<Add<Camera3d>>, mut commands: Commands) {
     commands.entity(added.event().entity).insert(DistanceFog {
         color: SKY,
         falloff: FogFalloff::Linear {
-            start: 34.0,
+            start: 28.0,
             end: 85.0,
         },
         ..default()

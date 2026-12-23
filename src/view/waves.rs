@@ -8,12 +8,16 @@ use bevy::{
     prelude::*,
 };
 
+use super::{
+    glow::{Hue, Kind, QiMaterial},
+    particles::Particles,
+};
 use crate::sim::{Flying, WaveKind};
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, prepare)
         .add_observer(show)
-        .add_systems(Update, (carry, fade_out).chain());
+        .add_systems(Update, (shed, carry, fade_out).chain());
 }
 
 #[derive(Resource)]
@@ -21,7 +25,10 @@ struct WaveLook {
     /// One metre from end to end, bowed forwards and thinning out behind.
     crescent: Handle<Mesh>,
     puff: Handle<Mesh>,
-    qi: Handle<StandardMaterial>,
+    /// Its V runs from its front to its tail.
+    blade: Handle<Mesh>,
+    moon: Handle<QiMaterial>,
+    gold: Handle<QiMaterial>,
     wind: Handle<StandardMaterial>,
     dust: Handle<StandardMaterial>,
 }
@@ -45,6 +52,7 @@ fn prepare(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut qi: ResMut<Assets<QiMaterial>>,
 ) {
     let mut glow = |base_color: Color, alpha_mode| {
         materials.add(StandardMaterial {
@@ -59,10 +67,46 @@ fn prepare(
     commands.insert_resource(WaveLook {
         crescent: meshes.add(crescent()),
         puff: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
-        qi: glow(Color::linear_rgb(0.12, 0.95, 1.9), AlphaMode::Add),
+        blade: meshes.add(blade()),
+        moon: qi.add(QiMaterial::new(Kind::Crescent, Hue::MOON)),
+        gold: qi.add(QiMaterial::new(Kind::Crescent, Hue::GOLD)),
         wind: glow(Color::linear_rgba(0.85, 0.95, 1.0, 0.55), AlphaMode::Blend),
         dust: glow(Color::srgba(0.72, 0.66, 0.52, 0.13), AlphaMode::Blend),
     });
+}
+
+/// A crescent moon one metre from tip to tip, flying point-blank at -Z.
+fn blade() -> Mesh {
+    const STEPS: u32 = 32;
+    const ROWS: u32 = 6;
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for step in 0..=STEPS {
+        let share = step as f32 / STEPS as f32;
+        let across = share * 2.0 - 1.0;
+        let bow = 1.0 - across * across;
+        for row in 0..=ROWS {
+            let back = row as f32 / ROWS as f32;
+            positions.push([across * 0.5, 0.0, (0.62 * back - 0.45) * bow]);
+            uvs.push([share, back]);
+        }
+    }
+    let sides = (0..STEPS).flat_map(|step| {
+        (0..ROWS).flat_map(move |row| {
+            let from = step * (ROWS + 1) + row;
+            let next = from + ROWS + 1;
+            [from, next, from + 1, from + 1, next, next + 1]
+        })
+    });
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(sides.collect()))
 }
 
 fn crescent() -> Mesh {
@@ -115,6 +159,8 @@ fn show(
             NotShadowCaster,
         ));
     };
+    // The one a Heaven Splitter leaves running along the ground.
+    let golden = flying.wave.girth > 0.3;
     let streak = Streak {
         wave: entity,
         along: 0.5,
@@ -125,18 +171,20 @@ fn show(
     };
     match flying.wave.kind {
         WaveKind::Sword => {
-            let long = flying.wave.ends.0.distance(flying.wave.ends.1) + 0.3;
-            for (behind, share) in [(0.0, 1.0), (0.22, 0.82), (0.42, 0.6)] {
-                let size = Vec3::new(long * share, 1.0, 1.5 * share);
-                spawn(
-                    &look.crescent,
-                    &look.qi,
+            let long = flying.wave.ends.0.distance(flying.wave.ends.1) + 0.5;
+            let hue = if golden { &look.gold } else { &look.moon };
+            for (behind, share) in [(0.0, 1.0), (0.45, 0.72)] {
+                commands.spawn((
                     Streak {
                         behind,
-                        size,
+                        size: Vec3::new(long * share, 1.0, (0.9 + 0.75 * long) * share),
                         ..streak
                     },
-                );
+                    Mesh3d(look.blade.clone()),
+                    MeshMaterial3d(hue.clone()),
+                    Transform::from_scale(Vec3::ZERO),
+                    NotShadowCaster,
+                ));
             }
         }
         WaveKind::Wind => {
@@ -172,6 +220,27 @@ fn show(
                     },
                 );
             }
+        }
+    }
+}
+
+/// Sheds motes along the way.
+fn shed(time: Res<Time>, waves: Query<&Flying>, mut particles: Particles, mut wait: Local<f32>) {
+    *wait -= time.delta_secs();
+    if *wait > 0.0 {
+        return;
+    }
+    *wait = 0.035;
+    for flying in waves
+        .iter()
+        .filter(|flying| flying.wave.kind == WaveKind::Sword)
+    {
+        let (left, right) = flying.ends(flying.ahead);
+        let golden = flying.wave.girth > 0.3;
+        let hue = if golden { Hue::GOLD } else { Hue::MOON };
+        particles.motes(left.midpoint(right), left.distance(right) * 0.5, hue);
+        if golden {
+            particles.dust(left.with_y(0.1), 0.5);
         }
     }
 }

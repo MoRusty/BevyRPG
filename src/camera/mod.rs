@@ -1,16 +1,24 @@
 //! One camera with two modes. Each mode keeps its own rig state, so switching
 //! back to a mode can pick up where it left off.
 
+mod cinema;
 mod free;
 mod tactical;
 
 use bevy::{
+    camera::Hdr,
+    core_pipeline::tonemapping::Tonemapping,
+    post_process::{
+        bloom::Bloom,
+        effect_stack::{ChromaticAberration, Vignette},
+    },
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
 use crate::input::{ActionSystems, Actions};
 
+pub use cinema::{Cinema, CinemaSettings, Framing};
 pub use free::{FreeRig, FreeSettings};
 pub use tactical::{TacticalRig, TacticalSettings};
 
@@ -21,6 +29,8 @@ impl Plugin for CameraPlugin {
         app.init_state::<CameraMode>()
             .init_resource::<TacticalSettings>()
             .init_resource::<FreeSettings>()
+            .init_resource::<CinemaSettings>()
+            .init_resource::<Cinema>()
             .add_systems(Startup, spawn_camera)
             // State changes apply right after `PreUpdate`, so a switch takes
             // effect in the frame the key is pressed.
@@ -29,8 +39,10 @@ impl Plugin for CameraPlugin {
             .add_systems(
                 Update,
                 (
+                    (cinema::direct, cinema::upset_lens).chain(),
                     (tactical::jolt, tactical::update)
                         .chain()
+                        .after(cinema::direct)
                         .run_if(in_state(CameraMode::Tactical)),
                     free::update.run_if(in_state(CameraMode::Free)),
                     capture_cursor,
@@ -53,6 +65,17 @@ fn spawn_camera(mut commands: Commands, settings: Res<TacticalSettings>) {
     commands.spawn((
         Name::new("Main camera"),
         Camera3d::default(),
+        Hdr,
+        Tonemapping::TonyMcMapface,
+        Bloom {
+            intensity: 0.20,
+            ..Bloom::NATURAL
+        },
+        ChromaticAberration {
+            intensity: 0.0,
+            ..default()
+        },
+        Vignette::default(),
         rig.transform(&settings),
         rig,
         FreeRig::default(),

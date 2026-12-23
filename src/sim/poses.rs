@@ -1,6 +1,7 @@
 //! Where a body's joints and weapon are throughout each animation. Baked from
-//! the same clips the view plays (see `tools/bake_animations.pl` for people and
-//! `tools/bake_beasts.pl`), so that what is seen is what can be hit.
+//! the same clips the view plays (see `tools/bake_animations.pl` and
+//! `tools/forge_techniques.py` for people, and `tools/bake_beasts.pl`), so that
+//! what is seen is what can be hit.
 
 use bevy::prelude::*;
 
@@ -8,7 +9,10 @@ use super::Species;
 
 fn baked(species: Species) -> &'static str {
     match species {
-        Species::Human => include_str!("../../assets/characters/mannequin/poses.txt"),
+        Species::Human => concat!(
+            include_str!("../../assets/characters/mannequin/poses.txt"),
+            include_str!("../../assets/characters/mannequin/techniques.txt"),
+        ),
         Species::Wolf => include_str!("../../assets/characters/wolf/poses.txt"),
         Species::Bull => include_str!("../../assets/characters/bull/poses.txt"),
         Species::Bat => include_str!("../../assets/characters/bat/poses.txt"),
@@ -67,6 +71,11 @@ named!(Clip {
     Dive = "Dive",
     LegStab = "Leg_Stab",
     Pounce = "Pounce",
+    MoonTide = "Moon_Tide",
+    Lotus = "Lotus",
+    HeavenSplitter = "Heaven_Splitter",
+    MyriadSwords = "Myriad_Swords",
+    Execution = "Execution",
 });
 
 named!(

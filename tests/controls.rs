@@ -13,7 +13,7 @@ use bevy_rpg::{
     camera::{CameraMode, CameraPlugin},
     input::InputPlugin,
     player_control::PlayerControlPlugin,
-    sim::{Level, Player, Position, SimPlugin},
+    sim::{Action, Level, Player, Position, SimPlugin, Weapon},
 };
 
 fn game_app() -> App {
@@ -120,4 +120,25 @@ fn returning_to_tactical_restores_the_view() {
     let after = camera(&mut app);
     assert!(after.translation.abs_diff_eq(before.translation, 1e-3));
     assert!(after.rotation.angle_between(before.rotation) < 1e-3);
+}
+
+#[test]
+fn number_keys_perform_techniques() {
+    for (key_code, technique) in [
+        (KeyCode::Digit1, Weapon::TIDE),
+        (KeyCode::Digit2, Weapon::LOTUS),
+        (KeyCode::Digit3, Weapon::HEAVEN),
+        (KeyCode::Digit4, Weapon::MYRIAD),
+    ] {
+        let mut app = game_app();
+        key(&mut app, key_code, ButtonState::Pressed);
+        run(&mut app, 4);
+        let world = app.world_mut();
+        let mut players = world.query_filtered::<&Action, With<Player>>();
+        let action = players.single(world).unwrap();
+        assert!(
+            matches!(action, Action::Swinging { attack, .. } if *attack == technique),
+            "{key_code:?}: {action:?}"
+        );
+    }
 }

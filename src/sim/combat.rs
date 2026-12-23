@@ -6,8 +6,8 @@ use avian3d::prelude::{Collider, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
 use super::{
-    Body, Character, Crouch, Facing, Footing, LookIntent, MoveIntent, Position, PreviousFacing,
-    PreviousPosition, Recoil, Species, Weapon,
+    Body, Broken, Character, Crouch, Facing, Footing, LookIntent, MoveIntent, Opening, Position,
+    Posture, PreviousFacing, PreviousPosition, Qi, Recoil, Species, Weapon,
     collision::Layer,
     contact::{self, Part},
     motion::{self, Pose},
@@ -137,6 +137,8 @@ pub enum Stagger {
     Knocked,
     /// Thrown off balance by having a swing knocked aside.
     Parried,
+    /// Posture broken: wide open for a while.
+    Broken,
 }
 
 /// What the whole body is busy with. `elapsed` is in seconds.
@@ -243,6 +245,31 @@ pub struct CombatRules {
     /// the victim is above whoever struck it.
     pub realm_damage: f32,
     pub realm_weight: f32,
+    /// Breaths of qi gathered by landing the heaviest blow, by knocking one
+    /// aside, by a narrow escape, and each second anyway.
+    pub qi_hit: f32,
+    pub qi_parry: f32,
+    pub qi_slip: f32,
+    pub qi_breathing: f32,
+    /// Posture shaken by the heaviest blow, and by having one knocked aside.
+    pub posture_hit: f32,
+    pub posture_parry: f32,
+    /// Seconds before posture steadies, and the share regained each second.
+    pub posture_rest: f32,
+    pub posture_regain: f32,
+    /// Seconds that someone stands open, when they may roll clear already, and
+    /// how much more blows hurt meanwhile.
+    pub broken: f32,
+    pub broken_clear: f32,
+    pub broken_damage: f32,
+    /// Metres, and radians off the look direction, for an execution.
+    pub execution_reach: f32,
+    pub execution_aim: f32,
+    /// Metres by which a blade may miss for it to be a narrow escape, seconds
+    /// until it counts as missed, and seconds between two escapes.
+    pub slip_margin: f32,
+    pub slip_wait: f32,
+    pub slip_rest: f32,
 }
 
 impl Default for CombatRules {
@@ -261,6 +288,22 @@ impl Default for CombatRules {
             corpse_solid: 0.6,
             realm_damage: 0.12,
             realm_weight: 0.6,
+            qi_hit: 0.40,
+            qi_parry: 0.60,
+            qi_slip: 0.60,
+            qi_breathing: 0.03,
+            posture_hit: 24.0,
+            posture_parry: 40.0,
+            posture_rest: 1.6,
+            posture_regain: 0.16,
+            broken: 2.6,
+            broken_clear: 1.1,
+            broken_damage: 1.5,
+            execution_reach: 2.7,
+            execution_aim: 60_f32.to_radians(),
+            slip_margin: 0.40,
+            slip_wait: 0.10,
+            slip_rest: 0.7,
         }
     }
 }
@@ -303,6 +346,7 @@ type Fighter = (
     &'static Tempo,
     &'static Dodge,
     (&'static Species, Option<&'static Weapon>),
+    (&'static mut Qi, &'static Opening),
 );
 
 /// Moves every action along and starts the ones that are wanted.
@@ -328,6 +372,7 @@ pub(super) fn advance(
         tempo,
         dodge,
         (species, weapon),
+        (mut qi, opening),
     ) in &mut fighters
     {
         let moves = library.of(*species);
@@ -411,10 +456,14 @@ pub(super) fn advance(
                         Stagger::Chest | Stagger::Head => rules.stagger,
                         Stagger::Knocked => rules.knocked,
                         Stagger::Parried => rules.parried,
+                        Stagger::Broken => rules.broken,
                     };
-                over || (*cause == Stagger::Knocked
-                    && *elapsed >= rules.roll_clear
-                    && intent.wanted() == Some(Move::Dodge))
+                let clear = match cause {
+                    Stagger::Knocked => rules.roll_clear,
+                    Stagger::Broken => rules.broken_clear,
+                    _ => f32::MAX,
+                };
+                over || (*elapsed >= clear && intent.wanted() == Some(Move::Dodge))
             }
             Action::Dead { elapsed, .. } => {
                 *elapsed += dt;
@@ -429,21 +478,28 @@ pub(super) fn advance(
         {
             let elapsed = 0.0;
             let heading = Facing::towards(ahead).0;
-            let swing = |attack| {
-                weapon.map(|weapon| {
-                    let action = Action::Swinging {
-                        attack,
-                        elapsed,
-                        before: elapsed,
-                        heading,
-                        struck: Vec::new(),
-                    };
-                    (weapon.attack(attack).stamina, action)
-                })
+            let swing = |attack, heading| {
+                weapon
+                    .filter(|weapon| qi.current >= weapon.attack(attack).qi)
+                    .map(|weapon| {
+                        let action = Action::Swinging {
+                            attack,
+                            elapsed,
+                            before: elapsed,
+                            heading,
+                            struck: Vec::new(),
+                        };
+                        (weapon.attack(attack).stamina, action)
+                    })
             };
+            // Whoever stands wide open is finished rather than fenced with.
+            let finisher = weapon.and_then(|weapon| weapon.finisher).zip(opening.0);
             let started = match wanted {
-                Move::Attack => swing(next),
-                Move::Slash(attack) => swing(attack),
+                Move::Attack => match finisher {
+                    Some((attack, way)) => swing(attack, Facing::towards(way).0),
+                    None => swing(next, heading),
+                },
+                Move::Slash(attack) => swing(attack, heading),
                 Move::Parry => weapon
                     .map(|weapon| (weapon.parry.stamina, Action::Parrying { elapsed, heading })),
                 Move::Dodge => {
@@ -456,6 +512,9 @@ pub(super) fn advance(
             if let Some((cost, started)) = started
                 && stamina.current >= cost
             {
+                if let (Action::Swinging { attack, .. }, Some(weapon)) = (&started, weapon) {
+                    qi.current -= weapon.attack(*attack).qi;
+                }
                 stamina.current -= cost;
                 stamina.rested = 0.0;
                 intent.0 = None;
@@ -531,7 +590,7 @@ type Combatant = (
     &'static mut Action,
     &'static mut Health,
     &'static mut HitPause,
-    &'static mut Stamina,
+    (&'static mut Stamina, &'static mut Posture, &'static mut Qi),
     &'static mut Recoil,
 );
 
@@ -543,14 +602,21 @@ pub(super) struct Blow {
     pub push: Vec2,
     pub heavy: bool,
     pub parried: bool,
+    /// Whether landing it gathers qi. Techniques only spend it.
+    pub earns: bool,
 }
 
 /// Everything that reached someone this tick.
 #[derive(Resource, Default)]
-pub(super) struct Blows(pub Vec<Blow>);
+pub(super) struct Blows {
+    pub landed: Vec<Blow>,
+    /// Who was only just missed, and by whom.
+    pub near: Vec<(Entity, Entity)>,
+}
 
 /// Follows each blade through this tick and finds whom it touches first.
 pub(super) fn strike(
+    rules: Res<CombatRules>,
     library: Res<Library>,
     space: SpatialQuery,
     combatants: Query<Combatant>,
@@ -559,7 +625,7 @@ pub(super) fn strike(
     /// Looks this many times along the blade's path each tick.
     const LOOKS: usize = 12;
     /// Nobody further away than this can be reached, in metres.
-    const FAR: f32 = 8.0;
+    const FAR: f32 = 10.0;
     let solid = SpatialQueryFilter::from_mask(Layer::Solid);
 
     for (
@@ -632,7 +698,7 @@ pub(super) fn strike(
                 };
                 let limbs = victim.anatomy().limbs;
                 let reaching = attack.edges.iter().find_map(|&(from, to, girth)| {
-                    let edge = (now[from as usize], now[to as usize]);
+                    let edge = attack.edge(&now, from, to);
                     let met = guarding
                         .then(|| contact::blades_meet(edge, girth, pose, part))
                         .flatten()
@@ -641,11 +707,18 @@ pub(super) fn strike(
                         contact::touch(edge, girth, limbs, pose, part)
                             .map(|contact| (contact.part, contact.point))
                     })?;
-                    let was = (earlier[from as usize], earlier[to as usize]);
+                    let was = attack.edge(&earlier, from, to);
                     let direction = (edge.0 + edge.1 - was.0 - was.1).normalize_or_zero();
                     Some((body_part, point, direction))
                 });
                 let Some((body_part, point, direction)) = reaching else {
+                    let near = attack.edges.iter().any(|&(from, to, girth)| {
+                        let edge = attack.edge(&now, from, to);
+                        contact::touch(edge, girth + rules.slip_margin, limbs, pose, part).is_some()
+                    });
+                    if near {
+                        blows.near.push((target, attacker));
+                    }
                     continue;
                 };
                 // Walls stop blades; other people don't.
@@ -657,7 +730,7 @@ pub(super) fn strike(
                     continue;
                 }
                 reached.push((index, target));
-                blows.0.push(Blow {
+                blows.landed.push(Blow {
                     hit: Hit {
                         attacker,
                         target,
@@ -671,6 +744,7 @@ pub(super) fn strike(
                     push: away * cut.force.push,
                     heavy: cut.force.heavy,
                     parried: guarding,
+                    earns: attack.qi == 0.0,
                 });
             }
         }
@@ -684,6 +758,7 @@ pub(super) fn land(
     mut combatants: Query<Combatant>,
     mut hits: MessageWriter<Hit>,
     mut parries: MessageWriter<Parried>,
+    mut breaks: MessageWriter<Broken>,
 ) {
     for Blow {
         mut hit,
@@ -691,7 +766,8 @@ pub(super) fn land(
         push,
         heavy,
         parried,
-    } in blows.0.drain(..)
+        earns,
+    } in blows.landed.drain(..)
     {
         let elapsed = 0.0;
         let realm = |who| combatants.get(who).map_or(0, |((.., realm), ..)| realm.0);
@@ -699,6 +775,21 @@ pub(super) fn land(
         if above > 0 {
             hit.damage *= rules.realm_damage.powi(above);
             hit.weight *= rules.realm_weight.powi(above);
+        }
+        let is_broken = |action: &Action| {
+            matches!(
+                action,
+                Action::Staggered {
+                    cause: Stagger::Broken,
+                    ..
+                }
+            )
+        };
+        if combatants
+            .get(hit.target)
+            .is_ok_and(|(.., action, _, _, _, _)| is_broken(action))
+        {
+            hit.damage *= rules.broken_damage;
         }
         if !parried
             && combatants
@@ -713,16 +804,37 @@ pub(super) fn land(
             (hit.direction.xz() + push.normalize_or_zero()).normalize_or_zero() * rules.recoil;
         // Whoever threw something doesn't feel it land.
         if let Some(cut) = cut
-            && let Ok(((_, species, _), .., mut action, _, mut pause, _, mut recoil)) =
-                combatants.get_mut(hit.attacker)
+            && let Ok((
+                (_, species, _),
+                ..,
+                mut action,
+                _,
+                mut pause,
+                (_, mut posture, mut qi),
+                mut recoil,
+            )) = combatants.get_mut(hit.attacker)
         {
             pause.hold(freeze);
+            if earns && !parried {
+                qi.gather(rules.qi_hit * hit.weight);
+            }
             if parried {
                 let heft = species.anatomy().heft;
                 // Their own strength, thrown back at them.
                 recoil.knock(-push.normalize_or_zero() * rules.recoil * 0.8 / heft);
+                let broken = posture.shake(rules.posture_parry);
+                if broken {
+                    breaks.write(Broken {
+                        who: hit.attacker,
+                        by: hit.target,
+                    });
+                }
                 *action = Action::Staggered {
-                    cause: Stagger::Parried,
+                    cause: if broken {
+                        Stagger::Broken
+                    } else {
+                        Stagger::Parried
+                    },
                     elapsed,
                     push: -push / heft,
                 };
@@ -737,7 +849,7 @@ pub(super) fn land(
             mut action,
             mut health,
             mut pause,
-            mut stamina,
+            (mut stamina, mut posture, mut qi),
             mut recoil,
         )) = combatants.get_mut(hit.target)
         else {
@@ -752,6 +864,7 @@ pub(super) fn land(
             *action = Action::Free;
             let refund = weapon.map_or(0.0, |weapon| weapon.parry.stamina);
             stamina.current = (stamina.current + refund).min(stamina.max);
+            qi.gather(rules.qi_parry);
             parries.write(Parried {
                 attacker: hit.attacker,
                 defender: hit.target,
@@ -767,9 +880,24 @@ pub(super) fn land(
                     ..
                 }
             );
+            // The qi of a technique carries its wielder through light blows.
+            let carried = matches!(&*action, Action::Swinging { attack, .. }
+                if weapon.is_some_and(|weapon| weapon.attack(*attack).qi >= 1.0));
+            // Once broken, only a heavy blow changes anything.
+            let open = is_broken(&action);
             if health.current <= 0.0 {
                 *action = Action::Dead { elapsed, push };
-            } else if (heavy || !down) && hit.weight >= anatomy.steady {
+            } else if !open && !down && posture.shake(rules.posture_hit * hit.weight) {
+                *action = Action::Staggered {
+                    cause: Stagger::Broken,
+                    elapsed,
+                    push,
+                };
+                breaks.write(Broken {
+                    who: hit.target,
+                    by: hit.attacker,
+                });
+            } else if (heavy || !(down || open || carried)) && hit.weight >= anatomy.steady {
                 let cause = match hit.part {
                     _ if heavy && anatomy.topples => Stagger::Knocked,
                     Part::Head => Stagger::Head,

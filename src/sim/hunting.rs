@@ -5,8 +5,8 @@ use bevy::prelude::*;
 
 use super::{
     Action, ActionIntent, Agility, Body, Character, Facing, Handling, Health, Hit, Level,
-    LookIntent, Move, MoveIntent, MoveSpeed, Player, Position, Realm, Revives, Species, Stamina,
-    Velocity, Weapon, movement::Trunk,
+    LookIntent, Move, MoveIntent, MoveSpeed, Player, Position, Posture, Realm, Revives, Species,
+    Stamina, Velocity, Weapon, movement::Trunk,
 };
 
 /// One attack, and when to use it.
@@ -75,7 +75,7 @@ pub fn wolf() -> impl Bundle {
         [lunge(1.4), bite(1.1), bite(0.3), lunge(1.7), bite(0.8)]
     };
     (
-        Species::Wolf,
+        (Species::Wolf, Posture::of(45.0)),
         Weapon::jaws(),
         Hunter {
             prey: None,
@@ -139,7 +139,7 @@ pub fn bull() -> impl Bundle {
         [charge(1.2), gore(0.7), gore(1.1), charge(0.9)]
     };
     (
-        Species::Bull,
+        (Species::Bull, Posture::of(95.0)),
         Weapon::horns(),
         Hunter {
             prey: None,
@@ -204,7 +204,7 @@ pub fn bat() -> impl Bundle {
         [swoop(1.5), wing(1.2), swoop(0.9), swoop(1.8), wing(0.7)]
     };
     (
-        Species::Bat,
+        (Species::Bat, Posture::of(34.0)),
         Weapon::bat_wings(),
         Hunter {
             prey: None,
@@ -272,7 +272,7 @@ pub fn spider() -> impl Bundle {
         ]
     };
     (
-        Species::Spider,
+        (Species::Spider, Posture::of(110.0)),
         Weapon::spider_legs(),
         Hunter {
             prey: None,
@@ -333,7 +333,7 @@ pub fn dragon() -> impl Bundle {
         ]
     };
     (
-        (Species::Dragon, Realm(1)),
+        (Species::Dragon, Realm(1), Posture::of(150.0)),
         Weapon::dragon(),
         Hunter {
             prey: None,

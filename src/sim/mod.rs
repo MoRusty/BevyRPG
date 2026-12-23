@@ -13,9 +13,11 @@ mod motion;
 mod movement;
 mod orientation;
 mod poses;
+mod qi;
 mod recoil;
 mod sparring;
 mod species;
+mod swords;
 mod waves;
 mod weapon;
 
@@ -38,9 +40,11 @@ pub use orientation::{
     Agility, Facing, Footwork, LookIntent, PreviousFacing, PreviousTwist, Twist,
 };
 pub use poses::{Clip, Joint, Library, Moves};
+pub use qi::{Broken, Evasion, Opening, Posture, Qi, Slipped};
 pub use recoil::Recoil;
 pub use sparring::{Phrase, Sparring};
 pub use species::{Anatomy, Limb, Species};
+pub use swords::{FlyingSword, Stage, Volley};
 pub use waves::{Flying, Wave, WaveKind};
 pub use weapon::{Attack, Cut, Edge, Force, Parry, Weapon};
 
@@ -68,6 +72,8 @@ impl Plugin for SimPlugin {
             .init_resource::<combat::Blows>()
             .add_message::<Hit>()
             .add_message::<Parried>()
+            .add_message::<Broken>()
+            .add_message::<Slipped>()
             .add_observer(collision::embody)
             .add_systems(Startup, level::spawn_level)
             .add_systems(
@@ -82,7 +88,7 @@ impl Plugin for SimPlugin {
                         hunting::hunt,
                     )
                         .chain(),
-                    combat::advance,
+                    (qi::settle, qi::seek_openings, combat::advance).chain(),
                     orientation::orient,
                     motion::duck,
                     movement::accelerate,
@@ -91,7 +97,16 @@ impl Plugin for SimPlugin {
                     recoil::swing_back,
                     motion::animate,
                     motion::pose,
-                    (waves::throw, combat::strike, waves::sweep, combat::land).chain(),
+                    (
+                        (waves::throw, swords::call),
+                        combat::strike,
+                        waves::sweep,
+                        swords::fly,
+                        combat::land,
+                        qi::slip,
+                        qi::reward_slips,
+                    )
+                        .chain(),
                     combat::settle_corpses,
                     combat::revive,
                 )
@@ -133,7 +148,11 @@ impl Plugin for SimPlugin {
     Tempo,
     Dodge,
     HitPause,
-    Commitment
+    Commitment,
+    Qi,
+    Posture,
+    Opening,
+    Evasion
 )]
 pub struct Character;
 

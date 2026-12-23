@@ -18,8 +18,9 @@ One crate: a thin `main.rs` over a library. Each module exposes one plugin and k
 | `input` | Raw devices -> named actions, in `PreUpdate` after `InputSystems` | nothing else in the crate |
 | `camera` | Camera modes and rigs | `input`, `sim` (read only) |
 | `player_control` | Actions + camera -> `MoveIntent`, `LookIntent`, `ActionIntent`, `DuckIntent` | `input`, `camera`, `sim` |
-| `view` | Meshes, materials, lights, interpolated `Transform`s | `sim` (read only) |
-| `hud` | Health and stamina bars | `sim` (read only) |
+| `view` | Meshes, materials, lights, particles, cloth, interpolated `Transform`s | `sim` (read only) |
+| `hud` | Health, stamina, posture and qi, technique costs | `sim` (read only) |
+| `sound` | What is heard, and when | `sim` (read only) |
 
 Rules:
 
@@ -30,6 +31,9 @@ Rules:
 - Everyone shares one set of combat rules; never special-case the player in them. `sim` decides what plays and when (`Motion`); `view` only shows it.
 - Nobody is ever invulnerable. A blow lands if the blade touches the body, so dodging means not being there. Joint and blade positions come from `poses.txt`; after changing a clip, re-run `tools/bake_animations.pl` (people) or `tools/bake_beasts.pl`.
 - Kinds of body differ only in data: `Species::anatomy` (limbs, gait, weight), a `Weapon` (jaws and horns too) and, in `view`, a `Look`. A beast's joints reuse the human names.
+- Techniques are `Attack`s that cost `qi` (`sim/qi.rs`): steel, parries and narrow dodges (`Slipped`) gather it, techniques never do. A light blow doesn't interrupt one. `Posture` that breaks leaves its owner open to the weapon's `finisher`.
+- Technique clips are written as key poses in `tools/forge_techniques.py` (run with Blender's Python; it also bakes the blade). Their looks are a `score` of beats in `view/techniques.rs`; all qi is drawn by `assets/shaders/qi.wesl` through `view/glow.rs`.
+- Only `camera/cinema.rs` slows time down, and only for the player's own moments.
 - Whatever is thrown (`Wave`: sword qi, wind) follows the same rules as a blade; an `Attack` says what it throws and when. A fighter's `Realm` weakens blows from below it.
 - Fliers' `Position` stays on the ground below them; their height is in the clips.
 - `Level` data holds the village and wilds: `props` (drawn as models, blocked by simple shapes), `lairs`, and the `haven` that beasts can't enter. To swap a model, change its path in `view/scenery.rs` or the `Look` in `view/character.rs`.

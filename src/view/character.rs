@@ -5,13 +5,13 @@
 use std::f32::consts::PI;
 
 use bevy::{
-    app::AnimationSystems, ecs::system::SystemParam, prelude::*,
+    animation::AnimationTargetId, app::AnimationSystems, ecs::system::SystemParam, prelude::*,
     world_serialization::WorldInstanceReady,
 };
 
 use crate::sim::{
     Character, Clip, Facing, GAITS, LAYERS, Library, Motion, Play, PreviousMotion, PreviousTwist,
-    Recoil, Species, Twist, Weapon,
+    Recoil, Species, Twist, Weapon, bent_knee,
 };
 
 const MODEL: &str = "characters/mannequin/AnimationLibrary_Godot_Standard.gltf";
@@ -52,6 +52,12 @@ fn source(clip: Clip) -> Option<(&'static str, usize)> {
         Clip::HeavenSplitter => (TECHNIQUES, 2),
         Clip::MyriadSwords => (TECHNIQUES, 3),
         Clip::Execution => (TECHNIQUES, 4),
+        Clip::StepAhead => (TECHNIQUES, 5),
+        Clip::StepBack => (TECHNIQUES, 6),
+        Clip::StepLeft => (TECHNIQUES, 7),
+        Clip::StepRight => (TECHNIQUES, 8),
+        Clip::RollCut => (TECHNIQUES, 9),
+        Clip::Counter => (TECHNIQUES, 10),
         // The rest belong to beasts.
         _ => return None,
     })
@@ -164,7 +170,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Update, play_motion)
         .add_systems(
             PostUpdate,
-            bend_spine
+            (plant_legs, bend_spine)
+                .chain()
                 .after(AnimationSystems)
                 .before(TransformSystems::Propagate),
         );
@@ -195,11 +202,28 @@ struct Rig {
     animator: Entity,
     /// The same clip can be fading out and starting afresh at once, so each has
     /// a node for every part of `Motion` that could play it.
-    nodes: Vec<(usize, Clip, AnimationNodeIndex)>,
+    nodes: Vec<(usize, Clip, Share, AnimationNodeIndex)>,
+    /// Thigh, shin and foot of each leg that can run under a swing, and the
+    /// joints from the model's top down to where they hang.
+    legs: Vec<[Entity; 3]>,
+    hips: Vec<Entity>,
     /// Every joint from the model's top down to the head, with its share of
     /// the twist.
     spine: Vec<(Entity, f32)>,
 }
+
+/// What of a body a node moves. People's legs can do something else than the
+/// rest of them.
+#[derive(Clone, Copy, PartialEq)]
+enum Share {
+    Body,
+    Legs,
+}
+
+const LEG_BONES: [[&str; 4]; 2] = [
+    ["DEF-thigh.L", "DEF-shin.L", "DEF-foot.L", "DEF-toe.L"],
+    ["DEF-thigh.R", "DEF-shin.R", "DEF-foot.R", "DEF-toe.R"],
+];
 
 fn dress_character(
     added: On<Add<Character>>,
@@ -224,6 +248,7 @@ fn dress_character(
 /// Lookups within a spawned model.
 #[derive(SystemParam)]
 pub(super) struct ModelTree<'w, 's> {
+    targets: Query<'w, 's, &'static AnimationTargetId>,
     pub children: Query<'w, 's, &'static Children>,
     parents: Query<'w, 's, &'static ChildOf>,
     pub names: Query<'w, 's, &'static Name>,
@@ -272,8 +297,34 @@ fn rig_model(
         .collect();
     spine.reverse();
 
+    let bone = |name: &str| {
+        tree.children
+            .iter_descendants(model)
+            .find(|&part| named(part) == name)
+    };
+    let legs: Vec<[Entity; 3]> = LEG_BONES
+        .iter()
+        .filter_map(|[thigh, shin, foot, _]| Some([bone(thigh)?, bone(shin)?, bone(foot)?]))
+        .collect();
+    let mut hips: Vec<_> = legs.first().map_or_else(Vec::new, |[thigh, ..]| {
+        tree.parents
+            .iter_ancestors(*thigh)
+            .take_while(|&joint| joint != model)
+            .collect()
+    });
+    hips.reverse();
+
     let mut graph = AnimationGraph::new();
     let mut nodes = Vec::new();
+    // A node with a group's bit set leaves that group alone.
+    const BODY: u32 = 0;
+    const LEGS: u32 = 1;
+    for part in tree.children.iter_descendants(model) {
+        if let Ok(&target) = tree.targets.get(part) {
+            let leg = LEG_BONES.iter().flatten().any(|bone| *bone == named(part));
+            graph.add_target_to_mask_group(target, if leg { LEGS } else { BODY });
+        }
+    }
     for (clip, file, index) in look.clips() {
         let handle = assets.load(format!("{file}#Animation{index}"));
         let gait = Motion::default()
@@ -285,7 +336,12 @@ fn rig_model(
             None => GAITS..GAITS + LAYERS,
         };
         for slot in slots {
-            nodes.push((slot, clip, graph.add_clip(handle.clone(), 1.0, graph.root)));
+            let mut add = |share, still: u32| {
+                let node = graph.add_clip_with_mask(handle.clone(), 1 << still, 1.0, graph.root);
+                nodes.push((slot, clip, share, node));
+            };
+            add(Share::Body, LEGS);
+            add(Share::Legs, BODY);
         }
     }
     if let Ok(mut player) = players.get_mut(animator) {
@@ -301,6 +357,8 @@ fn rig_model(
         character,
         animator,
         nodes,
+        legs,
+        hips,
         spine,
     });
 }
@@ -352,20 +410,25 @@ fn play_motion(
         };
         let now = playing(motion);
         let before = playing(&previous.0);
-        for &(slot, clip, node) in &rig.nodes {
+        for &(slot, clip, share, node) in &rig.nodes {
             let Some(animation) = player.animation_mut(node) else {
                 continue;
             };
             let at = |plays: &[Play]| plays.get(slot).filter(|play| play.clip == clip).copied();
+            let weight = |play: Play| match share {
+                Share::Body => play.weight,
+                Share::Legs => play.legs,
+            };
             let (time, weight) = match (at(&before), at(&now)) {
                 (Some(old), Some(new)) => {
                     // A clip that starts over doesn't rewind through itself.
                     let restarted = slot >= GAITS && new.time < old.time;
                     let from = if restarted { new.time } else { old.time };
-                    (from.lerp(new.time, part), old.weight.lerp(new.weight, part))
+                    let weight = weight(old).lerp(weight(new), part);
+                    (from.lerp(new.time, part), weight)
                 }
-                (None, Some(new)) => (new.time, new.weight * part),
-                (Some(old), None) => (old.time, old.weight * (1.0 - part)),
+                (None, Some(new)) => (new.time, weight(new) * part),
+                (Some(old), None) => (old.time, weight(old) * (1.0 - part)),
                 (None, None) => (0.0, 0.0),
             };
             let length = moves.length(clip);
@@ -387,6 +450,56 @@ fn playing(motion: &Motion) -> [Play; GAITS + LAYERS] {
             layers[slot - GAITS]
         }
     })
+}
+
+/// Bends the knees of legs that run under a swing, so that their feet stay on
+/// the ground however low the hips are held.
+fn plant_legs(
+    fixed: Res<Time<Fixed>>,
+    library: Res<Library>,
+    characters: Query<(&Species, &Motion, &PreviousMotion)>,
+    rigs: Query<&Rig>,
+    mut joints: Query<&mut Transform>,
+) {
+    for rig in &rigs {
+        let Ok((species, motion, previous)) = characters.get(rig.character) else {
+            continue;
+        };
+        let moves = library.of(*species);
+        let sink = previous
+            .0
+            .sink(moves)
+            .lerp(motion.sink(moves), fixed.overstep_fraction());
+        if sink.abs() < 1e-3 {
+            continue;
+        }
+        let mut hips = Transform::IDENTITY;
+        for &joint in &rig.hips {
+            if let Ok(joint) = joints.get(joint) {
+                hips = hips * *joint;
+            }
+        }
+        for &[thigh, shin, foot] in &rig.legs {
+            let Ok([mut thigh, mut shin, mut foot]) = joints.get_many_mut([thigh, shin, foot])
+            else {
+                continue;
+            };
+            let upper = hips * *thigh;
+            let lower = upper * *shin;
+            let end = lower * *foot;
+            let target = end.translation + Vec3::Y * sink;
+            let (hip, knee) = (upper.translation, lower.translation);
+            let bent = bent_knee(hip, knee, end.translation, target);
+            let turn = |from: Vec3, to: Vec3| {
+                Quat::from_rotation_arc(from.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y))
+            };
+            let upper = turn(knee - hip, bent - hip) * upper.rotation;
+            let lower = turn(end.translation - knee, target - bent) * lower.rotation;
+            thigh.rotation = hips.rotation.inverse() * upper;
+            shin.rotation = upper.inverse() * lower;
+            foot.rotation = lower.inverse() * end.rotation;
+        }
+    }
 }
 
 /// Runs on top of the finished animation pose, which is rebuilt every frame.

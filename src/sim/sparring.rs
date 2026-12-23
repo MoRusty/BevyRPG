@@ -29,6 +29,8 @@ pub struct Sparring {
     /// Swings begun in this one, and how many should follow its first.
     pub swings: usize,
     pub follow_ups: usize,
+    /// How far the swing was, when last looked at.
+    pub elapsed: f32,
     /// Metres kept from the opponent, at least and at most.
     pub distance: (f32, f32),
     /// Fraction of full speed when closing in.
@@ -58,6 +60,7 @@ impl Default for Sparring {
             wait: 0.0,
             swings: 0,
             follow_ups: 0,
+            elapsed: f32::MAX,
             distance: (1.3, 2.0),
             pace: 0.5,
             gives_up: 9.0,
@@ -117,12 +120,16 @@ pub(super) fn spar(
         look.0 = Some(towards);
         let (nearest, furthest) = partner.distance;
         match action {
-            Action::Free => partner.swings = 0,
+            Action::Free => {
+                partner.swings = 0;
+                partner.elapsed = f32::MAX;
+            }
             Action::Swinging { elapsed, .. } => {
-                if *elapsed == 0.0 {
+                if *elapsed < partner.elapsed {
                     // One more swing of the phrase has begun.
                     partner.swings += 1;
                 }
+                partner.elapsed = *elapsed;
                 if partner.swings <= partner.follow_ups {
                     // Kept wanting until the swing allows it.
                     intent.0 = Some((Move::Attack, 0.05));

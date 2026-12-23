@@ -5,7 +5,9 @@ use bevy::{app::RunFixedMainLoopSystems, prelude::*};
 use crate::{
     camera::{CameraMode, TacticalRig},
     input::Actions,
-    sim::{ActionIntent, DuckIntent, LookIntent, Move, MoveIntent, Player, Position, Weapon},
+    sim::{
+        Action, ActionIntent, DuckIntent, LookIntent, Move, MoveIntent, Player, Position, Weapon,
+    },
 };
 
 pub struct PlayerControlPlugin;
@@ -29,6 +31,8 @@ pub struct ControlSettings {
     pub look_dead_zone: f32,
     /// Seconds a move pressed too early is remembered for.
     pub move_buffer: f32,
+    /// The same for getting out of the way, which must never go missing.
+    pub defence_buffer: f32,
 }
 
 impl Default for ControlSettings {
@@ -37,6 +41,7 @@ impl Default for ControlSettings {
             walk_speed: 0.3,
             look_dead_zone: 0.5,
             move_buffer: 0.3,
+            defence_buffer: 0.6,
         }
     }
 }
@@ -97,16 +102,26 @@ fn queue_move(
     settings: Res<ControlSettings>,
     actions: Res<Actions>,
     mode: Res<State<CameraMode>>,
-    player: Single<(&mut ActionIntent, &mut DuckIntent), With<Player>>,
+    player: Single<(&mut ActionIntent, &mut DuckIntent, &Action), With<Player>>,
 ) {
-    let (mut intent, mut duck) = player.into_inner();
+    let (mut intent, mut duck, action) = player.into_inner();
     duck.0 = actions.duck && *mode.get() == CameraMode::Tactical;
     if *mode.get() == CameraMode::Free {
         return;
     }
     // Staying alive comes first when several are pressed at once.
+    let pending = intent.wanted();
+    // One press steps aside. Another, or one while ducking, goes all the way.
+    let dodge = if duck.0
+        || matches!(action, Action::Stepping { .. })
+        || matches!(pending, Some(Move::Step | Move::Dodge))
+    {
+        Move::Dodge
+    } else {
+        Move::Step
+    };
     let pressed = [
-        (actions.dodge, Move::Dodge),
+        (actions.dodge, dodge),
         (actions.jump, Move::Jump),
         (actions.parry, Move::Parry),
         (actions.techniques[0], Move::Slash(Weapon::TIDE)),
@@ -119,7 +134,11 @@ fn queue_move(
         (actions.attack, Move::Attack),
     ];
     if let Some((_, wanted)) = pressed.into_iter().find(|(pressed, _)| *pressed) {
-        *intent = ActionIntent::new(wanted, settings.move_buffer);
+        if wanted.is_defence() {
+            *intent = ActionIntent::new(wanted, settings.defence_buffer);
+        } else if !pending.is_some_and(Move::is_defence) {
+            *intent = ActionIntent::new(wanted, settings.move_buffer);
+        }
     }
 }
 

@@ -195,6 +195,48 @@ TECHNIQUES = {
         1.80: dict(r_hand=(-92, -50, 0.53), blade=(-82, -36), hips=(0.0, 0.78, -0.03), spin=(360,)),
         2.30: dict(spin=(360,), far=(0.98,)),
     }),
+    # One quick step each way, without turning from the enemy. The body travels
+    # as the simulation says; here one foot drives off and the other catches.
+    "Step_Ahead": (0.50, {
+        0.07: dict(hips=(0.03, 0.66, 0.04), lean=(-26, 22, 0), chest=(-34, 26, 0), blade=(-84, 8), l_foot=(0.15, 0.07, 0.36, 0, 0), r_foot=(-0.16, 0, -0.52, -34, 44), lift=(0,)),
+        0.17: dict(hips=(0.03, 0.70, 0.02), lean=(-26, 18, 0), chest=(-34, 20, 0), blade=(-90, 4), l_foot=(0.15, 0.05, 0.32, 0, -8), r_foot=(-0.16, 0.10, -0.40, -34, 40), lift=(0.04,)),
+        0.29: dict(hips=(0.03, 0.64, 0.02), lean=(-28, 12, 0), chest=(-36, 14, 0), blade=(-70, 18), l_foot=(0.17, 0, 0.28, -2, 0), r_foot=(-0.17, 0, -0.30, -42, 10), lift=(0,)),
+    }),
+    "Step_Back": (0.50, {
+        0.07: dict(hips=(0.03, 0.66, -0.18), lean=(-32, 8, 0), chest=(-44, 16, 0), blade=(-56, 20), l_foot=(0.17, 0, 0.42, -4, 20), r_foot=(-0.17, 0.07, -0.40, -46, 14), lift=(0,)),
+        0.17: dict(hips=(0.03, 0.70, -0.14), lean=(-32, 6, 0), chest=(-44, 12, 0), blade=(-50, 26), l_foot=(0.17, 0.08, 0.26, -4, 24), r_foot=(-0.17, 0.05, -0.40, -46, 16), lift=(0.04,)),
+        0.29: dict(hips=(0.03, 0.62, -0.14), lean=(-32, 14, 0), chest=(-42, 18, 0), blade=(-60, 22), l_foot=(0.17, 0, 0.18, -4, 0), r_foot=(-0.18, 0, -0.38, -48, 0), lift=(0,)),
+    }),
+    "Step_Left": (0.50, {
+        0.07: dict(hips=(0.12, 0.66, -0.07), lean=(-28, 8, -16), chest=(-36, 12, -20), blade=(-78, 14), l_foot=(0.40, 0.07, 0.14, 4, 0), r_foot=(-0.42, 0, -0.22, -46, 40), lift=(0,)),
+        0.17: dict(hips=(0.08, 0.70, -0.07), lean=(-28, 6, -10), chest=(-36, 10, -12), blade=(-86, 10), l_foot=(0.34, 0.05, 0.15, 2, 0), r_foot=(-0.24, 0.10, -0.22, -46, 26), lift=(0.04,)),
+        0.29: dict(hips=(0.06, 0.63, -0.08), lean=(-30, 9, 5), chest=(-38, 12, 7), blade=(-66, 20), l_foot=(0.28, 0, 0.16, -2, 0), r_foot=(-0.18, 0, -0.26, -46, 0), lift=(0,)),
+    }),
+    "Step_Right": (0.50, {
+        0.07: dict(hips=(-0.08, 0.66, -0.08), lean=(-34, 8, 16), chest=(-42, 12, 20), blade=(-50, 22), l_foot=(0.42, 0, 0.12, -4, 40), r_foot=(-0.40, 0.07, -0.24, -50, 0), lift=(0,)),
+        0.17: dict(hips=(-0.03, 0.70, -0.08), lean=(-34, 6, 10), chest=(-42, 10, 12), blade=(-46, 26), l_foot=(0.24, 0.10, 0.14, -4, 26), r_foot=(-0.34, 0.05, -0.26, -48, 0), lift=(0.04,)),
+        0.29: dict(hips=(0.01, 0.63, -0.08), lean=(-30, 9, -5), chest=(-38, 12, -7), blade=(-60, 22), l_foot=(0.18, 0, 0.16, -4, 0), r_foot=(-0.28, 0, -0.27, -46, 0), lift=(0,)),
+    }),
+    # Out of a roll: the blade comes up from the ground as the legs do.
+    "Roll_Cut": (1.10, {
+        0.0: dict(hips=(0.0, 0.52, -0.06), lean=(-40, 26, 0), chest=(-62, 34, 0), r_hand=(-124, -46, 0.50), blade=(-150, -8)),
+        0.13: dict(hips=(0.0, 0.52, -0.06), lean=(-48, 20, 0), chest=(-76, 28, 4), r_hand=(-130, -40, 0.52), blade=(-168, -10), l_hand=(20, -14, 0.46), l_foot=(0.17, 0, 0.30, 0, 0), r_foot=(-0.17, 0, -0.32, -44, 14), far=(0.08,)),
+        0.20: dict(hips=(0.0, 0.58, 0.0), lean=(-18, 14, 0), chest=(-24, 20, 2), r_hand=(-62, -34, 0.54), blade=(-78, -18), far=(0.42,)),
+        0.25: dict(r_hand=(-8, -10, 0.545), blade=(-8, -2), chest=(18, 8, -2)),
+        0.30: dict(hips=(0.02, 0.78, 0.05), lean=(22, 0, -4), chest=(48, -4, -8), r_hand=(42, 24, 0.52), blade=(48, 32), l_hand=(120, -30, 0.46), l_foot=(0.16, 0, 0.32, 8, 0), r_foot=(-0.15, 0, -0.34, -40, 26), far=(0.82,)),
+        0.40: dict(hips=(0.03, 0.80, 0.04), lean=(30, -2, -4), chest=(62, -8, -8), r_hand=(80, 38, 0.47), blade=(122, 42), far=(0.95,)),
+        0.58: dict(hips=(0.03, 0.75, 0.02), lean=(24, 4, 0), chest=(46, 4, -2), r_hand=(72, 12, 0.44), blade=(112, 34), far=(1.0,)),
+    }),
+    # An answer to a blade that just went past: from the left hip, and through.
+    "Counter": (1.15, {
+        0.0: dict(hips=(0.0, 0.64, -0.06)),
+        0.12: dict(hips=(0.0, 0.56, -0.08), lean=(26, 18, 0), chest=(52, 24, 0), r_hand=(70, -26, 0.42), blade=(158, -10), l_hand=(66, -34, 0.40), l_foot=(0.17, 0, 0.30, 0, 0), r_foot=(-0.16, 0, -0.34, -40, 26), far=(0.12,)),
+        0.17: dict(hips=(0.0, 0.55, -0.02), lean=(20, 18, 0), chest=(44, 24, 0), r_hand=(54, -20, 0.48), blade=(128, -10), far=(0.40,)),
+        0.22: dict(hips=(0.0, 0.57, 0.06), lean=(-8, 16, 0), chest=(-10, 20, 0), r_hand=(-12, -4, 0.545), blade=(4, -4), l_hand=(110, -20, 0.50), far=(0.95,)),
+        0.27: dict(hips=(0.0, 0.58, 0.08), lean=(-32, 14, 0), chest=(-60, 16, 0), r_hand=(-78, 4, 0.545), blade=(-100, 4), l_foot=(0.17, 0, 0.46, 4, 0), r_foot=(-0.18, 0, -0.44, -50, 38), far=(1.35,)),
+        0.38: dict(hips=(0.0, 0.57, 0.06), lean=(-38, 14, 0), chest=(-74, 14, 0), r_hand=(-108, 10, 0.53), blade=(-146, 14), l_hand=(84, 4, 0.52), far=(1.52,)),
+        0.62: dict(hips=(0.0, 0.58, 0.05), lean=(-38, 14, 0), chest=(-72, 14, 0), r_hand=(-110, 8, 0.52), blade=(-150, 12), l_foot=(0.17, 0, 0.46, 4, 0), r_foot=(-0.18, 0, -0.44, -50, 30), far=(1.55,)),
+    }),
 }
 DIRECTIONS = {"blade"}
 HANDS = {"r_hand", "l_hand"}
@@ -211,7 +253,7 @@ def value(name, v):
 def tracks(length, keys):
     out = {}
     for name, base in STAND.items():
-        at = {0.0: value(name, base)}
+        at = {0.0: value(name, keys.get(0.0, {}).get(name, base))}
         for t in sorted(keys):
             if name in keys[t]:
                 at[t] = value(name, keys[t][name])

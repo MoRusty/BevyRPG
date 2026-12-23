@@ -142,3 +142,21 @@ fn number_keys_perform_techniques() {
         );
     }
 }
+
+#[test]
+fn shift_steps_aside_and_again_rolls() {
+    let doing = |app: &mut App| {
+        let world = app.world_mut();
+        let mut players = world.query_filtered::<&Action, With<Player>>();
+        players.single(world).unwrap().clone()
+    };
+    let mut app = game_app();
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    run(&mut app, 3);
+    assert!(matches!(doing(&mut app), Action::Stepping { .. }));
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    run(&mut app, 1);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    run(&mut app, 6);
+    assert!(matches!(doing(&mut app), Action::Dodging { .. }));
+}

@@ -6,12 +6,13 @@ use avian3d::prelude::{Collider, SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
 use super::{
-    Body, Broken, Character, Crouch, Facing, Footing, LookIntent, MoveIntent, Opening, Position,
-    Posture, PreviousFacing, PreviousPosition, Qi, Recoil, Species, Weapon,
+    Body, Broken, Character, Crouch, Evasion, Facing, Footing, LookIntent, MoveIntent, Opening,
+    Position, Posture, PreviousFacing, PreviousPosition, Qi, Recoil, Species, Weapon,
     collision::Layer,
     contact::{self, Part},
     motion::{self, Pose},
-    poses::{Joint, Library},
+    movement::{MoveSpeed, Velocity},
+    poses::{Clip, Joint, Library},
 };
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -58,8 +59,8 @@ impl Default for Stamina {
     }
 }
 
-/// A quick roll, out of the way or under a blade. Times are in seconds from its
-/// start.
+/// A quick step aside, and a roll that goes further and lower. Times are in
+/// seconds from their start.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Dodge {
     pub stamina: f32,
@@ -67,8 +68,25 @@ pub struct Dodge {
     /// When the roll stops moving.
     pub travel: f32,
     pub done_at: f32,
-    /// How much faster than usual the body turns to the roll's direction.
+    /// When a roll may turn into a cut.
+    pub cut_at: f32,
+    /// How much faster than usual the body turns to the roll's direction, and
+    /// gets going.
     pub haste: f32,
+    pub step: Step,
+}
+
+/// Quick on its feet, but upright: it only helps by its distance.
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub stamina: f32,
+    /// Metres covered, all of them by the time it `lands`.
+    pub reach: f32,
+    pub lands: f32,
+    pub done_at: f32,
+    /// When it may turn into a roll, and into anything else.
+    pub roll_at: f32,
+    pub free_at: f32,
 }
 
 impl Default for Dodge {
@@ -79,9 +97,51 @@ impl Default for Dodge {
             speed: 6.4,
             travel: 0.62,
             done_at: 0.74,
+            cut_at: 0.50,
             haste: 2.5,
+            step: Step {
+                stamina: 10.0,
+                reach: 2.2,
+                lands: 0.32,
+                done_at: 0.38,
+                roll_at: 0.08,
+                free_at: 0.20,
+            },
         }
     }
+}
+
+impl Step {
+    /// Metres covered after so many seconds: fast off the mark, then slowing.
+    fn covered(&self, elapsed: f32) -> f32 {
+        let x = (elapsed / self.lands).clamp(0.0, 1.0);
+        self.reach * x * (3.0 - x * x) / 2.0
+    }
+}
+
+/// What carries over from one action to the next.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct Flow {
+    /// Speed brought into the current action.
+    momentum: Vec2,
+    /// The swing that would come next in a combo that was walked or rolled out
+    /// of, and seconds for which that is remembered.
+    combo: Option<(usize, f32)>,
+}
+
+impl Flow {
+    /// Metres per second still carried along.
+    pub fn speed(&self) -> f32 {
+        self.momentum.length()
+    }
+}
+
+/// Someone started to step or roll out of the way.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct Evaded {
+    pub who: Entity,
+    pub way: Vec2,
+    pub rolled: bool,
 }
 
 /// How fast someone fights. At 1 a swing takes as long as its weapon says.
@@ -104,7 +164,16 @@ pub enum Move {
     /// Rolls the way the character wants to move, or else away from where
     /// they look.
     Dodge,
+    /// The same, but a short upright step without turning away.
+    Step,
     Parry,
+}
+
+impl Move {
+    /// Whether it is meant to keep someone from harm.
+    pub fn is_defence(self) -> bool {
+        matches!(self, Self::Jump | Self::Dodge | Self::Step | Self::Parry)
+    }
 }
 
 /// A wanted move, and the seconds for which it is remembered if the character
@@ -117,7 +186,7 @@ impl ActionIntent {
         Self(Some((wanted, seconds)))
     }
 
-    fn wanted(&self) -> Option<Move> {
+    pub fn wanted(&self) -> Option<Move> {
         self.0.map(|(wanted, _)| wanted)
     }
 
@@ -157,6 +226,11 @@ pub enum Action {
     },
     Dodging {
         elapsed: f32,
+        heading: f32,
+    },
+    Stepping {
+        elapsed: f32,
+        way: Vec2,
         heading: f32,
     },
     Parrying {
@@ -208,7 +282,7 @@ pub struct Commitment(pub Option<Drive>);
 pub struct Drive {
     pub facing: f32,
     pub velocity: Vec2,
-    /// Multiplies the usual turning speed.
+    /// Multiplies the usual turning speed and grip on the ground.
     pub haste: f32,
 }
 
@@ -270,6 +344,17 @@ pub struct CombatRules {
     pub slip_margin: f32,
     pub slip_wait: f32,
     pub slip_rest: f32,
+    /// Seconds to answer a narrow escape in, the furthest that the answer
+    /// reaches out for, in metres, and how fast it gets there.
+    pub counter_window: f32,
+    pub counter_reach: f32,
+    pub counter_speed: f32,
+    /// Share of full speed kept up while winding up a swing on the move, and
+    /// how quickly speed brought into one settles to that.
+    pub stride: f32,
+    pub drag: f32,
+    /// Seconds for which a combo that was left is remembered.
+    pub combo_memory: f32,
 }
 
 impl Default for CombatRules {
@@ -304,6 +389,12 @@ impl Default for CombatRules {
             slip_margin: 0.40,
             slip_wait: 0.10,
             slip_rest: 0.7,
+            counter_window: 0.9,
+            counter_reach: 5.0,
+            counter_speed: 11.0,
+            stride: 0.6,
+            drag: 5.0,
+            combo_memory: 0.7,
         }
     }
 }
@@ -339,14 +430,19 @@ type Fighter = (
     &'static mut Commitment,
     &'static mut Footing,
     &'static Facing,
-    &'static LookIntent,
-    &'static MoveIntent,
+    (&'static LookIntent, &'static MoveIntent),
     &'static DuckIntent,
     &'static Crouch,
     &'static Tempo,
     &'static Dodge,
     (&'static Species, Option<&'static Weapon>),
-    (&'static mut Qi, &'static Opening),
+    (&'static mut Qi, &'static Opening, &'static mut Evasion),
+    (
+        Entity,
+        &'static mut Flow,
+        &'static Velocity,
+        &'static MoveSpeed,
+    ),
 );
 
 /// Moves every action along and starts the ones that are wanted.
@@ -354,8 +450,12 @@ pub(super) fn advance(
     time: Res<Time>,
     rules: Res<CombatRules>,
     library: Res<Library>,
+    places: Query<&Position>,
     mut fighters: Query<Fighter>,
+    mut evaded: MessageWriter<Evaded>,
 ) {
+    /// Metres from a body at which a counter stops rushing in.
+    const CLOSE: f32 = 1.5;
     let dt = time.delta_secs();
     for (
         mut action,
@@ -365,14 +465,14 @@ pub(super) fn advance(
         mut commitment,
         mut footing,
         facing,
-        look,
-        movement,
+        (look, movement),
         ducking,
         crouch,
         tempo,
         dodge,
         (species, weapon),
-        (mut qi, opening),
+        (mut qi, opening, mut evasion),
+        (who, mut flow, velocity, speed),
     ) in &mut fighters
     {
         let moves = library.of(*species);
@@ -403,16 +503,24 @@ pub(super) fn advance(
         let ahead = look.0.unwrap_or(facing.direction());
         let moving = movement.0 != Vec2::ZERO || ducking.0;
         // The swing that follows if this one is chained.
-        let mut next = if crouch.0 > 0.5 {
-            Weapon::LOW
-        } else {
-            Weapon::RISING
+        let mut next = match flow.combo {
+            _ if crouch.0 > 0.5 => Weapon::LOW,
+            Some((next, _)) => next,
+            None => Weapon::RISING,
         };
+        let countering = evasion.can_counter() && intent.wanted() == Some(Move::Attack);
+        let was = action.clone();
         // Whether the character would be done even if nothing came next.
         let mut over = true;
         // The longest a character stays busy, given what they want to do next.
         let finished = match action.as_mut() {
-            Action::Free => false,
+            Action::Free => {
+                flow.combo = flow
+                    .combo
+                    .map(|(next, left)| (next, left - dt))
+                    .filter(|(_, left)| *left > 0.0);
+                false
+            }
             Action::Swinging {
                 attack,
                 elapsed,
@@ -437,13 +545,26 @@ pub(super) fn advance(
                 over = *elapsed >= end;
                 over || match intent.wanted() {
                     Some(Move::Attack | Move::Slash(_)) => *elapsed >= attack.chain_at,
-                    Some(Move::Dodge | Move::Parry | Move::Jump) => *elapsed >= attack.recover_at,
+                    Some(Move::Dodge | Move::Step | Move::Parry | Move::Jump) => {
+                        attack.may_leave(*elapsed)
+                    }
                     None => false,
                 }
             }),
             Action::Dodging { elapsed, .. } => {
                 *elapsed += dt;
-                *elapsed >= dodge.done_at
+                over = *elapsed >= dodge.done_at;
+                let cutting = intent.wanted() == Some(Move::Attack) && *elapsed >= dodge.cut_at;
+                over || cutting || (countering && *elapsed >= dodge.step.free_at)
+            }
+            Action::Stepping { elapsed, .. } => {
+                *elapsed += dt;
+                over = *elapsed >= dodge.step.done_at;
+                over || match intent.wanted() {
+                    Some(Move::Dodge) => *elapsed >= dodge.step.roll_at,
+                    Some(Move::Step) | None => false,
+                    Some(_) => *elapsed >= dodge.step.free_at,
+                }
             }
             Action::Parrying { elapsed, .. } => {
                 *elapsed += dt;
@@ -463,7 +584,8 @@ pub(super) fn advance(
                     Stagger::Broken => rules.broken_clear,
                     _ => f32::MAX,
                 };
-                over || (*elapsed >= clear && intent.wanted() == Some(Move::Dodge))
+                let leaving = matches!(intent.wanted(), Some(Move::Dodge | Move::Step));
+                over || (*elapsed >= clear && leaving)
             }
             Action::Dead { elapsed, .. } => {
                 *elapsed += dt;
@@ -478,7 +600,11 @@ pub(super) fn advance(
         {
             let elapsed = 0.0;
             let heading = Facing::towards(ahead).0;
+            // Flows on from a swing or a step, instead of starting afresh.
+            let flowing = matches!(was, Action::Swinging { .. } | Action::Stepping { .. });
             let swing = |attack, heading| {
+                let start = weapon.map_or(0.0, |weapon| weapon.attack(attack).lead_in);
+                let elapsed = if flowing { start } else { 0.0 };
                 weapon
                     .filter(|weapon| qi.current >= weapon.attack(attack).qi)
                     .map(|weapon| {
@@ -494,10 +620,22 @@ pub(super) fn advance(
             };
             // Whoever stands wide open is finished rather than fenced with.
             let finisher = weapon.and_then(|weapon| weapon.finisher).zip(opening.0);
+            let foe = evasion.answer.and_then(|(whom, _)| places.get(whom).ok());
+            let foe = foe.zip(places.get(who).ok());
+            let counter = weapon
+                .and_then(|weapon| weapon.counter)
+                .zip(foe)
+                .map(|(attack, (there, here))| (attack, (there.0 - here.0).xz()))
+                .filter(|(_, offset)| offset.length() < rules.counter_reach);
+            let roll_cut = weapon
+                .and_then(|weapon| weapon.roll_cut)
+                .filter(|_| matches!(was, Action::Dodging { .. }));
             let started = match wanted {
-                Move::Attack => match finisher {
-                    Some((attack, way)) => swing(attack, Facing::towards(way).0),
-                    None => swing(next, heading),
+                Move::Attack => match (finisher, counter, roll_cut) {
+                    (Some((attack, way)), ..) => swing(attack, Facing::towards(way).0),
+                    (_, Some((attack, offset)), _) => swing(attack, Facing::towards(offset).0),
+                    (.., Some(attack)) => swing(attack, heading),
+                    _ => swing(next, heading),
                 },
                 Move::Slash(attack) => swing(attack, heading),
                 Move::Parry => weapon
@@ -507,13 +645,58 @@ pub(super) fn advance(
                     let heading = Facing::towards(way).0;
                     Some((dodge.stamina, Action::Dodging { elapsed, heading }))
                 }
+                Move::Step => Some((
+                    dodge.step.stamina,
+                    Action::Stepping {
+                        elapsed,
+                        way: movement.0.try_normalize().unwrap_or(-ahead),
+                        heading,
+                    },
+                )),
                 Move::Jump => Some((rules.jump_stamina, Action::Free)),
             };
             if let Some((cost, started)) = started
                 && stamina.current >= cost
             {
-                if let (Action::Swinging { attack, .. }, Some(weapon)) = (&started, weapon) {
-                    qi.current -= weapon.attack(*attack).qi;
+                flow.momentum = Vec2::ZERO;
+                match (&started, weapon) {
+                    (Action::Swinging { attack, .. }, Some(weapon)) => {
+                        let swing = weapon.attack(*attack);
+                        qi.current -= swing.qi;
+                        flow.combo = None;
+                        flow.momentum = match counter {
+                            // Rushes at whoever just missed.
+                            Some((counter, offset)) if counter == *attack => {
+                                let gap = offset.length() - moves.travel(swing.clip, f32::MAX);
+                                let far = (gap - CLOSE).max(0.0) * rules.drag * 1.5;
+                                evasion.answer = None;
+                                offset.normalize_or_zero() * far.min(rules.counter_speed)
+                            }
+                            // Techniques are performed on the spot.
+                            _ if swing.qi >= 1.0 => Vec2::ZERO,
+                            _ => velocity.0.clamp_length_max(speed.0),
+                        };
+                    }
+                    (Action::Dodging { heading, .. }, _) => {
+                        evaded.write(Evaded {
+                            who,
+                            way: Facing(*heading).direction(),
+                            rolled: true,
+                        });
+                    }
+                    (Action::Stepping { way, .. }, _) => {
+                        evaded.write(Evaded {
+                            who,
+                            way: *way,
+                            rolled: false,
+                        });
+                    }
+                    _ => {}
+                }
+                if let (Action::Swinging { attack, .. }, Some(weapon)) = (&was, weapon) {
+                    let still = matches!(started, Action::Swinging { .. });
+                    let next = weapon.attack(*attack).next;
+                    flow.combo = (!still).then_some((next, rules.combo_memory));
                 }
                 stamina.current -= cost;
                 stamina.rested = 0.0;
@@ -529,6 +712,11 @@ pub(super) fn advance(
             }
         } else if finished && over {
             *action = Action::Free;
+        }
+        if *action == Action::Free
+            && let (Action::Swinging { attack, .. }, Some(weapon)) = (&was, weapon)
+        {
+            flow.combo = Some((weapon.attack(*attack).next, rules.combo_memory));
         }
         intent.fade(dt);
 
@@ -546,10 +734,31 @@ pub(super) fn advance(
                 let step = moves.travel(attack.clip, *elapsed) - moves.travel(attack.clip, *before)
                     + attack.stepped(*elapsed)
                     - attack.stepped(*before);
+                // Whoever runs into a swing keeps going, and can press on until
+                // the blade comes.
+                let steered = if attack.qi < 1.0 && *elapsed < attack.strikes_at() {
+                    movement.0.clamp_length_max(1.0) * speed.0 * rules.stride
+                } else {
+                    Vec2::ZERO
+                };
+                flow.momentum.smooth_nudge(&steered, rules.drag, real_dt);
+                let way = Facing(*heading).direction();
+                let along = flow.momentum.dot(way);
+                let across = flow.momentum - way * along;
+                let step = step / real_dt;
+                let along = if along > 0.0 {
+                    step.max(along)
+                } else {
+                    step + along
+                };
                 Drive {
                     facing: *heading,
-                    velocity: Facing(*heading).direction() * step / real_dt,
-                    haste: 1.0,
+                    velocity: way * along + across,
+                    haste: if attack.clip == Clip::Counter {
+                        dodge.haste
+                    } else {
+                        1.0
+                    },
                 }
             }),
             Action::Dodging { elapsed, heading } => Some(Drive {
@@ -558,10 +767,27 @@ pub(super) fn advance(
                     Facing(*heading).direction() * dodge.speed
                 } else {
                     // Come up running if that is what's wanted.
-                    movement.0.clamp_length_max(1.0) * dodge.speed * 0.6
+                    movement.0.clamp_length_max(1.0) * speed.0
                 },
                 haste: dodge.haste,
             }),
+            Action::Stepping {
+                elapsed,
+                way,
+                heading,
+            } => {
+                let step = dodge.step;
+                let far = step.covered(*elapsed + real_dt) - step.covered(*elapsed);
+                Some(Drive {
+                    facing: *heading,
+                    velocity: if *elapsed < step.lands {
+                        *way * far / real_dt
+                    } else {
+                        movement.0.clamp_length_max(1.0) * speed.0
+                    },
+                    haste: dodge.haste,
+                })
+            }
             Action::Parrying { heading, .. } => Some(Drive {
                 facing: *heading,
                 velocity: Vec2::ZERO,

@@ -9,11 +9,22 @@ use super::{
     particles::Particles,
 };
 use crate::sim::{
-    Action, Broken, Clip, Hit, HitPause, Parried, Position, Slipped, Species, Weapon,
+    Action, Broken, Clip, Evaded, Hit, HitPause, Parried, Position, Slipped, Species, Weapon,
 };
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, (land, deflect, reveal));
+    app.add_systems(Update, (land, deflect, reveal, kick_off));
+}
+
+/// Dust behind whoever throws themselves out of the way.
+fn kick_off(mut evaded: MessageReader<Evaded>, bodies: Query<&Position>, mut particles: Particles) {
+    for evaded in evaded.read() {
+        if let Ok(feet) = bodies.get(evaded.who) {
+            let behind = Vec3::new(-evaded.way.x, 0.0, -evaded.way.y) * 0.35;
+            let strength = if evaded.rolled { 0.35 } else { 0.22 };
+            particles.dust(feet.0 + behind + Vec3::Y * 0.06, strength);
+        }
+    }
 }
 
 fn land(

@@ -76,6 +76,12 @@ named!(Clip {
     HeavenSplitter = "Heaven_Splitter",
     MyriadSwords = "Myriad_Swords",
     Execution = "Execution",
+    StepAhead = "Step_Ahead",
+    StepBack = "Step_Back",
+    StepLeft = "Step_Left",
+    StepRight = "Step_Right",
+    RollCut = "Roll_Cut",
+    Counter = "Counter",
 });
 
 named!(

@@ -3,8 +3,8 @@
 use bevy::{audio::Volume, prelude::*};
 
 use crate::sim::{
-    Action, Broken, Clip, Flying, FlyingSword, Hit, Parried, Player, Position, Slipped, Species,
-    Stage, Weapon,
+    Action, Broken, Clip, Evaded, Flying, FlyingSword, Hit, Parried, Player, Position, Slipped,
+    Species, Stage, Weapon,
 };
 
 pub struct SoundPlugin;
@@ -204,6 +204,7 @@ fn blows(
 fn qi(
     mut ears: Ears,
     mut slipped: MessageReader<Slipped>,
+    mut evaded: MessageReader<Evaded>,
     places: Query<&Position>,
     waves: Query<&Flying, Added<Flying>>,
     swords: Query<&FlyingSword>,
@@ -213,6 +214,12 @@ fn qi(
         if let Ok(at) = places.get(slip.who) {
             let sound = ears.bank.slip.clone();
             ears.play(sound, at.0, -5.0);
+        }
+    }
+    // Cloth snapping as someone throws themselves aside.
+    for evaded in evaded.read() {
+        if let Ok(at) = places.get(evaded.who) {
+            ears.take(|bank| &bank.swing, at.0, -15.0);
         }
     }
     for wave in &waves {

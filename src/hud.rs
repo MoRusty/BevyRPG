@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use crate::sim::{
-    Action, Body, Health, Opening, Player, Position, Posture, Qi, Stagger, Stamina, Weapon,
+    Action, Body, Evasion, Health, Opening, Player, Position, Posture, Qi, Stagger, Stamina, Weapon,
 };
 
 const HEALTH: Color = Color::srgb(0.72, 0.13, 0.12);
@@ -198,7 +198,7 @@ fn spawn_move_list(mut commands: Commands) {
         children![words(
             "Left / right mouse  Slash / parry\n\
              R  Stab dash     F  Leaping slash     C  Sword wave\n\
-             Shift / Space / Ctrl  Roll / jump / duck\n\
+             Shift  Sidestep, twice to roll     Space / Ctrl  Jump / duck\n\
              Hit, parry and narrowly dodge to gather qi"
                 .to_owned(),
             12.0,
@@ -206,7 +206,7 @@ fn spawn_move_list(mut commands: Commands) {
     ));
 }
 
-/// Shows up when someone can be finished.
+/// Shows up when someone can be finished, or answered.
 #[derive(Component)]
 struct Prompt;
 
@@ -226,17 +226,29 @@ fn spawn_prompt(mut commands: Commands) {
         BackgroundColor(Color::srgba(0.22, 0.01, 0.02, 0.85)),
         BorderColor::all(Color::srgb(0.9, 0.25, 0.18)),
         Visibility::Hidden,
-        children![words("Left mouse  Execute".to_owned(), 15.0)],
+        children![(PromptText, words("Left mouse  Execute".to_owned(), 15.0))],
     ));
 }
 
+#[derive(Component)]
+struct PromptText;
+
 fn prompt(
-    player: Single<(&Opening, &Action), With<Player>>,
+    player: Single<(&Opening, &Evasion, &Action), With<Player>>,
     mut prompt: Single<&mut Visibility, With<Prompt>>,
+    mut text: Single<&mut Text, With<PromptText>>,
 ) {
-    let (opening, action) = *player;
+    let (opening, evasion, action) = *player;
     let busy = matches!(action, Action::Dead { .. } | Action::Swinging { .. });
-    let shown = opening.0.is_some() && !busy;
+    let shown = (opening.0.is_some() || evasion.can_counter()) && !busy;
+    if shown {
+        let words = if opening.0.is_some() {
+            "Left mouse  Execute"
+        } else {
+            "Left mouse  Counter"
+        };
+        text.set_if_neq(Text::new(words));
+    }
     prompt.set_if_neq(if shown {
         Visibility::Inherited
     } else {

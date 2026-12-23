@@ -111,7 +111,7 @@ impl Hue {
             (_, Clip::MoonTide | Clip::SlashRising) => Self::MOON,
             (_, Clip::Lotus) => Self::LOTUS,
             (_, Clip::HeavenSplitter) => Self::GOLD,
-            (_, Clip::MyriadSwords) => Self::JADE,
+            (_, Clip::MyriadSwords | Clip::Counter) => Self::JADE,
             (_, Clip::Execution) => Self::BLOOD,
             (Species::Human, _) => Self::STEEL,
             (Species::Wolf, _) => Self::FROST,

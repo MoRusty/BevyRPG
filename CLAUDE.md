@@ -31,6 +31,7 @@ Rules:
 - Everyone shares one set of combat rules; never special-case the player in them. `sim` decides what plays and when (`Motion`); `view` only shows it.
 - Nobody is ever invulnerable. A blow lands if the blade touches the body, so dodging means not being there. Joint and blade positions come from `poses.txt`; after changing a clip, re-run `tools/bake_animations.pl` (people) or `tools/bake_beasts.pl`.
 - Kinds of body differ only in data: `Species::anatomy` (limbs, gait, weight), a `Weapon` (jaws and horns too) and, in `view`, a `Look`. A beast's joints reuse the human names.
+- `Flow` carries speed and a combo from one action to the next. An `Attack`'s `feints` and `recover_at` say when it may be dodged out of: never while a blade is on its way. Swings marked `strides` leave the legs to the gait, so clip poses and leg poses are weighted separately (`Play::weight`, `Play::legs`) in both `sim` and `view`.
 - Techniques are `Attack`s that cost `qi` (`sim/qi.rs`): steel, parries and narrow dodges (`Slipped`) gather it, techniques never do. A light blow doesn't interrupt one. `Posture` that breaks leaves its owner open to the weapon's `finisher`.
 - Technique clips are written as key poses in `tools/forge_techniques.py` (run with Blender's Python; it also bakes the blade). Their looks are a `score` of beats in `view/techniques.rs`; all qi is drawn by `assets/shaders/qi.wesl` through `view/glow.rs`.
 - Only `camera/cinema.rs` slows time down, and only for the player's own moments.

@@ -87,7 +87,12 @@ fn score(clip: Clip) -> &'static [(f32, Beat)] {
             (0.80, Beat::Flash(2_500_000.0)),
             (0.80, Beat::Shock(5.0, 0.9)),
         ],
-        Clip::SlashRising => &[],
+        Clip::Counter => &[
+            (0.01, Beat::Dust(0.35)),
+            (0.17, Beat::Flash(700_000.0)),
+            (0.20, Beat::Shock(3.6, 0.6)),
+        ],
+        Clip::RollCut => &[(0.17, Beat::Dust(0.25))],
         Clip::SlashLeap => &[(0.62, Beat::Dust(0.35))],
         _ => &[],
     }

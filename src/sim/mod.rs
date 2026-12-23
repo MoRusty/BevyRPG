@@ -26,13 +26,15 @@ use bevy::prelude::*;
 
 pub use collision::{Footing, GroundRules};
 pub use combat::{
-    Action, ActionIntent, CombatRules, Commitment, Dodge, Drive, DuckIntent, Health, Hit, HitPause,
-    Move, Parried, Realm, Revives, Stagger, Stamina, Tempo,
+    Action, ActionIntent, CombatRules, Commitment, Dodge, Drive, DuckIntent, Evaded, Flow, Health,
+    Hit, HitPause, Move, Parried, Realm, Revives, Stagger, Stamina, Step, Tempo,
 };
 pub use contact::Part;
 pub use hunting::{Habit, Hunter, bat, bull, dragon, spider, wolf};
 pub use level::{Level, Prop, PropKind, Shape, Solid};
-pub use motion::{Crouch, GAITS, GaitSettings, LAYERS, Motion, Play, Pose, PreviousMotion};
+pub use motion::{
+    Crouch, GAITS, GaitSettings, LAYERS, Motion, Play, Pose, PreviousMotion, bent_knee,
+};
 pub use movement::{
     Body, Handling, MoveIntent, MoveSpeed, Position, PreviousPosition, Trunk, Velocity,
 };
@@ -74,6 +76,7 @@ impl Plugin for SimPlugin {
             .add_message::<Parried>()
             .add_message::<Broken>()
             .add_message::<Slipped>()
+            .add_message::<Evaded>()
             .add_observer(collision::embody)
             .add_systems(Startup, level::spawn_level)
             .add_systems(
@@ -147,6 +150,7 @@ impl Plugin for SimPlugin {
     Recoil,
     Tempo,
     Dodge,
+    Flow,
     HitPause,
     Commitment,
     Qi,

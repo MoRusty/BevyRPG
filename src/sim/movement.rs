@@ -136,9 +136,10 @@ pub(super) fn accelerate(
 ) {
     for (mut velocity, intent, speed, handling, footwork, commitment, crouch) in &mut movers {
         if let Some(drive) = commitment.0 {
-            velocity.0 = velocity
-                .0
-                .move_towards(drive.velocity, handling.commitment * time.delta_secs());
+            velocity.0 = velocity.0.move_towards(
+                drive.velocity,
+                handling.commitment * drive.haste * time.delta_secs(),
+            );
             continue;
         }
         let top_speed = match footwork {

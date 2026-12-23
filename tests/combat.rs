@@ -102,7 +102,7 @@ fn each_cut_of_a_swing_hurts_someone_in_front_once() {
 fn nobody_is_hit_before_the_blade_moves() {
     let mut app = arena(&[AHEAD], vec![]);
     attack(&mut app, Weapon::RISING);
-    seconds(&mut app, 0.38);
+    seconds(&mut app, 0.28);
     assert_eq!(hits(&app).len(), 0, "hit during the wind-up");
     seconds(&mut app, 0.25);
     assert_eq!(hits(&app).len(), 1);
@@ -199,9 +199,9 @@ fn a_roll_only_helps_by_getting_out_of_the_way() {
         set::<_, Bystander>(app, ActionIntent::new(Move::Dodge, 0.1));
     };
     assert_eq!(blows_taken(Weapon::LEVEL, 1.8, away), 0);
-    // Rolling on the spot against a low sweep is no protection.
+    // Rolling into a low sweep too late is no protection.
     let into = |app: &mut App| {
-        seconds(app, 0.12);
+        seconds(app, 0.3);
         set::<_, Bystander>(app, MoveIntent(Vec2::Y));
         set::<_, Bystander>(app, ActionIntent::new(Move::Dodge, 0.1));
     };
@@ -229,7 +229,7 @@ fn a_jump_leaves_the_ground_and_comes_back() {
 fn a_swing_cannot_be_steered_once_the_blade_moves() {
     let mut app = arena(&[], vec![]);
     attack(&mut app, Weapon::RISING);
-    seconds(&mut app, 0.43);
+    seconds(&mut app, 0.32);
     set::<_, Player>(&mut app, MoveIntent(Vec2::X));
     set::<_, Player>(&mut app, LookIntent(Some(Vec2::X)));
     seconds(&mut app, 0.2);
@@ -342,7 +342,7 @@ fn a_well_timed_parry_costs_the_attacker_their_balance() {
         Update,
         |mut new: MessageReader<Parried>, mut count: ResMut<Count>| count.0 += new.read().count(),
     );
-    answer(&mut app, Move::Parry, 0.35);
+    answer(&mut app, Move::Parry, 0.22);
     seconds(&mut app, 0.35);
     assert_eq!(hits(&app).len(), 0);
     assert_eq!(app.world().resource::<Count>().0, 1);
@@ -372,7 +372,7 @@ fn a_parry_too_early_or_facing_away_fails() {
     let mut away = duel();
     set::<_, Player>(&mut away, LookIntent(Some(Vec2::Y)));
     seconds(&mut away, 0.5);
-    answer(&mut away, Move::Parry, 0.35);
+    answer(&mut away, Move::Parry, 0.22);
     seconds(&mut away, 0.6);
     assert_eq!(hits(&away).len(), 1, "facing away");
 }
@@ -397,17 +397,17 @@ fn a_roll_goes_where_you_steer_and_then_ends() {
 }
 
 #[test]
-fn a_wind_up_cannot_be_abandoned_but_a_recovery_can() {
+fn techniques_cannot_be_abandoned_but_their_recovery_can() {
     let mut app = arena(&[], vec![]);
-    attack(&mut app, Weapon::RISING);
+    attack(&mut app, Weapon::LOTUS);
     seconds(&mut app, 0.2);
-    set::<_, Player>(&mut app, ActionIntent::new(Move::Dodge, 0.9));
-    seconds(&mut app, 0.35);
+    set::<_, Player>(&mut app, ActionIntent::new(Move::Dodge, 1.9));
+    seconds(&mut app, 0.7);
     assert!(matches!(
         get::<Action, Player>(&mut app),
         Action::Swinging { .. }
     ));
-    seconds(&mut app, 0.15);
+    seconds(&mut app, 0.5);
     assert!(matches!(
         get::<Action, Player>(&mut app),
         Action::Dodging { .. }

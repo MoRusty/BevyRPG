@@ -82,6 +82,15 @@ pub struct Evasion {
     danger: Option<(Entity, f32)>,
     /// Seconds until another escape counts.
     rest: f32,
+    /// Who was let past, and seconds left to answer them.
+    pub(super) answer: Option<(Entity, f32)>,
+}
+
+impl Evasion {
+    /// Whether the next attack answers a blade that just went past.
+    pub fn can_counter(&self) -> bool {
+        self.answer.is_some()
+    }
 }
 
 /// Someone's posture broke.
@@ -171,7 +180,7 @@ pub(super) fn slip(
         let Ok((action, crouch, footing, mut evasion)) = evaders.get_mut(who) else {
             continue;
         };
-        let evading = matches!(action, Action::Dodging { .. })
+        let evading = matches!(action, Action::Dodging { .. } | Action::Stepping { .. })
             || crouch.0 > 0.5
             || matches!(footing, Footing::Falling { .. });
         if evading && evasion.rest <= 0.0 && evasion.danger.is_none() {
@@ -181,6 +190,7 @@ pub(super) fn slip(
     for hit in hits.read() {
         if let Ok((.., mut evasion)) = evaders.get_mut(hit.target) {
             evasion.danger = None;
+            evasion.answer = None;
             evasion.rest = rules.slip_rest;
         }
     }
@@ -191,10 +201,15 @@ pub(super) fn slip(
         .iter_mut()
     {
         evasion.rest = (evasion.rest - dt).max(0.0);
+        evasion.answer = evasion
+            .answer
+            .map(|(whom, left)| (whom, left - dt))
+            .filter(|(_, left)| *left > 0.0);
         if let Some((past, wait)) = evasion.danger {
             evasion.danger = Some((past, wait - dt)).filter(|(_, wait)| *wait > 0.0);
             if evasion.danger.is_none() {
                 evasion.rest = rules.slip_rest;
+                evasion.answer = Some((past, rules.counter_window));
                 slipped.write(Slipped { who, past });
             }
         }

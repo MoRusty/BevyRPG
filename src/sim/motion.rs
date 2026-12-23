@@ -6,8 +6,8 @@ use std::f32::consts::PI;
 use bevy::prelude::*;
 
 use super::{
-    Action, Dodge, DuckIntent, Facing, Footing, HitPause, LookIntent, MoveIntent, Position,
-    PreviousFacing, PreviousPosition, Recoil, Species, Stagger, Twist, Velocity, Weapon,
+    Action, Attack, Dodge, DuckIntent, Facing, Flow, Footing, HitPause, LookIntent, MoveIntent,
+    Position, PreviousFacing, PreviousPosition, Recoil, Species, Stagger, Twist, Velocity, Weapon,
     poses::{Clip, JOINTS, Joint, Joints, Library, Moves},
 };
 
@@ -63,6 +63,9 @@ pub struct Play {
     /// Seconds into the clip. Looping clips keep counting past the end.
     pub time: f32,
     pub weight: f32,
+    /// How strongly it shows in the legs, which may go on running under a
+    /// swing.
+    pub legs: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +89,10 @@ pub struct Motion {
     pub gaits: [Play; GAITS],
     layers: [Layer; LAYERS],
     current: Option<usize>,
+    /// How strongly each gait would show if nothing else were going on.
+    ways: [f32; GAITS],
+    /// How much of the legs is left to the gaits while acting, from 0 to 1.
+    stride: f32,
     /// Seconds into, and length of, the fade towards `current`.
     fade: (f32, f32),
     /// Smoothed ground speed; negative is backwards.
@@ -107,6 +114,7 @@ impl Default for Motion {
             clip,
             time: 0.0,
             weight,
+            legs: weight,
         };
         let layer = Layer {
             play: still(Clip::Guard, 0.0),
@@ -124,6 +132,8 @@ impl Default for Motion {
             ],
             layers: [layer; LAYERS],
             current: None,
+            ways: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            stride: 0.0,
             fade: (0.0, 0.0),
             speed: 0.0,
             wary: 1.0,
@@ -139,8 +149,8 @@ impl Motion {
     }
 
     /// Keeps up with an action that is now `time` into `clip`, fading over to
-    /// it if it only just began.
-    fn act(&mut self, wanted: Option<(Clip, f32)>, dt: f32) {
+    /// it, within `fade` seconds, if it only just began.
+    fn act(&mut self, wanted: Option<(Clip, f32)>, fade: f32, dt: f32) {
         let continuing = match (self.current, wanted) {
             (None, None) => true,
             (Some(current), Some((clip, time))) => {
@@ -153,7 +163,7 @@ impl Motion {
             for layer in &mut self.layers {
                 layer.from = layer.play.weight;
             }
-            self.fade = (0.0, wanted.map_or(0.22, |(clip, _)| fade_in(clip)));
+            self.fade = (0.0, fade);
             self.current = wanted.map(|(clip, time)| {
                 // Take over whichever layer shows least.
                 let slot = (0..LAYERS)
@@ -167,6 +177,7 @@ impl Motion {
                         clip,
                         time,
                         weight: 0.0,
+                        legs: 0.0,
                     },
                     step: 0.0,
                     from: 0.0,
@@ -196,33 +207,103 @@ impl Motion {
     fn settle(&mut self) {
         let shown: f32 = self.layers.iter().map(|layer| layer.play.weight).sum();
         let left = (1.0 - shown).max(0.0);
-        let total: f32 = self.gaits.iter().map(|play| play.weight).sum();
-        if total > 1e-4 {
-            for play in &mut self.gaits {
-                play.weight *= left / total;
-            }
-        } else {
-            self.gaits[1].weight = left;
+        let legs = left.lerp(1.0, self.stride);
+        let total: f32 = self.ways.iter().sum::<f32>().max(1e-4);
+        for (play, way) in self.gaits.iter_mut().zip(self.ways) {
+            play.weight = left * way / total;
+            play.legs = legs * way / total;
         }
+        for layer in &mut self.layers {
+            layer.play.legs = layer.play.weight * (1.0 - self.stride);
+        }
+    }
+
+    /// Every clip that shows, at a time within it.
+    fn shown(&self, moves: &Moves) -> impl Iterator<Item = Play> {
+        let looped = self.gaits.map(|play| Play {
+            time: play.time.rem_euclid(moves.length(play.clip)),
+            ..play
+        });
+        let plays = looped.into_iter().chain(self.layers());
+        plays.filter(|play| play.weight > 0.0 || play.legs > 0.0)
+    }
+
+    /// Metres by which running legs would sink into the ground, since a swing
+    /// holds the hips lower than running does. The knees make up for it.
+    pub fn sink(&self, moves: &Moves) -> f32 {
+        if self.stride < 0.01 {
+            return 0.0;
+        }
+        self.shown(moves)
+            .map(|play| {
+                let hips = moves.joints(play.clip, play.time)[Joint::Hips as usize].y;
+                hips * (play.legs - play.weight)
+            })
+            .sum()
     }
 
     /// Every joint, relative to the feet of a body facing +Z.
     fn joints(&self, moves: &Moves) -> Joints {
         let mut joints = [Vec3::ZERO; JOINTS];
-        let looped = self.gaits.map(|play| Play {
-            time: play.time.rem_euclid(moves.length(play.clip)),
-            ..play
-        });
-        for play in looped.into_iter().chain(self.layers()) {
-            if play.weight > 0.0 {
-                for (sum, joint) in joints.iter_mut().zip(moves.joints(play.clip, play.time)) {
-                    *sum += joint * play.weight;
-                }
+        // The legs on their own, from the hips.
+        let mut legs = [Vec3::ZERO; JOINTS];
+        for play in self.shown(moves) {
+            let pose = moves.joints(play.clip, play.time);
+            let hips = pose[Joint::Hips as usize];
+            for ((sum, leg), joint) in joints.iter_mut().zip(&mut legs).zip(pose) {
+                *sum += joint * play.weight;
+                *leg += (joint - hips) * play.legs;
             }
+        }
+        if self.stride < 0.01 {
+            return joints;
+        }
+        // They hang from the hips as those are turned by the swing.
+        let across = |of: &Joints| of[Joint::ThighL as usize] - of[Joint::ThighR as usize];
+        let turn = across(&legs)
+            .try_normalize()
+            .zip(across(&joints).try_normalize())
+            .map_or(Quat::IDENTITY, |(from, to)| {
+                Quat::from_rotation_arc(from, to)
+            });
+        let hips = joints[Joint::Hips as usize];
+        let sink = Vec3::Y * self.sink(moves);
+        for [thigh, knee, foot, toe] in LEGS {
+            let place = |joint: Joint| hips + turn * legs[joint as usize];
+            let (root, bend, end) = (place(thigh), place(knee), place(foot));
+            joints[thigh as usize] = root;
+            joints[knee as usize] = bent_knee(root, bend, end, end + sink);
+            joints[foot as usize] = end + sink;
+            joints[toe as usize] = place(toe) + sink;
         }
         joints
     }
 }
+
+const LEGS: [[Joint; 4]; 2] = [
+    [Joint::ThighL, Joint::KneeL, Joint::FootL, Joint::ToeL],
+    [Joint::ThighR, Joint::KneeR, Joint::FootR, Joint::ToeR],
+];
+
+/// Where the knee of a leg goes when its foot moves to `target`, bending the
+/// way it already does.
+pub fn bent_knee(hip: Vec3, knee: Vec3, foot: Vec3, target: Vec3) -> Vec3 {
+    let (thigh, shin) = (hip.distance(knee), knee.distance(foot));
+    let way = target - hip;
+    let long = way
+        .length()
+        .clamp((thigh - shin).abs() + 1e-3, thigh + shin - 1e-3);
+    let way = way.normalize_or(Vec3::NEG_Y);
+    let straight = (foot - hip).normalize_or(way);
+    let bend = (knee - hip).reject_from_normalized(straight);
+    let bend = bend.reject_from_normalized(way).normalize_or(Vec3::Z);
+    let along = (thigh * thigh - shin * shin + long * long) / (2.0 * long);
+    let out = (thigh * thigh - along * along).max(0.0).sqrt();
+    hip + way * along + bend * out
+}
+
+/// Seconds to blend out of an action into whatever the feet are doing.
+const FADE_OUT: f32 = 0.20;
 
 /// Seconds to blend into a clip. Blows land hard; the rest flows.
 fn fade_in(clip: Clip) -> f32 {
@@ -230,8 +311,16 @@ fn fade_in(clip: Clip) -> f32 {
         Clip::HurtChest | Clip::HurtHead | Clip::Knockback | Clip::Reel => 0.06,
         Clip::Parry => 0.07,
         Clip::Roll | Clip::Jump | Clip::Land => 0.09,
+        Clip::StepAhead | Clip::StepBack | Clip::StepLeft | Clip::StepRight => 0.07,
         _ => 0.13,
     }
+}
+
+/// Seconds to blend into a swing: longer the further the blade has to come,
+/// but done before it is dangerous.
+fn fade_into(attack: &Attack, elapsed: f32, blade: f32) -> f32 {
+    let soon = attack.takes(elapsed, attack.strikes_at()) * 0.85;
+    (0.08 + 0.10 * blade).clamp(0.09, 0.22).min(soon)
 }
 
 fn smooth(x: f32) -> f32 {
@@ -289,7 +378,7 @@ type Mover = (
     &'static Footing,
     &'static Crouch,
     &'static Velocity,
-    (&'static MoveIntent, &'static LookIntent),
+    (&'static MoveIntent, &'static LookIntent, &'static Flow),
     (&'static Facing, &'static PreviousFacing),
     Option<&'static Weapon>,
 );
@@ -306,7 +395,7 @@ pub(super) fn animate(time: Res<Time>, library: Res<Library>, mut bodies: Query<
         footing,
         crouch,
         velocity,
-        (intent, look),
+        (intent, look, flow),
         (facing, previous_facing),
         weapon,
     ) in &mut bodies
@@ -317,7 +406,8 @@ pub(super) fn animate(time: Res<Time>, library: Res<Library>, mut bodies: Query<
         if pause.frozen() {
             // Frozen, except that a blow just taken may still snap in.
             let wanted = action_clip(action, dodge, weapon, moves);
-            motion.act(wanted, dt);
+            let fade = wanted.map_or(FADE_OUT, |(clip, _)| fade_in(clip));
+            motion.act(wanted, fade, dt);
             motion.settle();
             continue;
         }
@@ -354,23 +444,19 @@ pub(super) fn animate(time: Res<Time>, library: Res<Library>, mut bodies: Query<
         let wary = if ready { 1.0 } else { 0.0 };
         motion.wary.smooth_nudge(&wary, 10.0, dt);
         let armed = motion.wary;
-        for (play, weight, rate) in motion
-            .gaits
-            .iter_mut()
-            .zip([
-                ((1.0 - low) * gait.idle * (1.0 - armed), 1.0),
-                ((1.0 - low) * gait.idle * armed, 1.0),
-                (
-                    (1.0 - low) * gait.walk,
-                    gait.cadence * settings.walk_seconds,
-                ),
-                ((1.0 - low) * gait.jog, gait.cadence * settings.jog_seconds),
-                (low * (1.0 - creeping), 1.0),
-                (low * creeping, creep),
-            ])
-            .map(|(play, (weight, rate))| (play, weight, rate))
-        {
-            play.weight = weight;
+        let Motion { gaits, ways, .. } = &mut *motion;
+        for ((play, way), (weight, rate)) in gaits.iter_mut().zip(ways).zip([
+            ((1.0 - low) * gait.idle * (1.0 - armed), 1.0),
+            ((1.0 - low) * gait.idle * armed, 1.0),
+            (
+                (1.0 - low) * gait.walk,
+                gait.cadence * settings.walk_seconds,
+            ),
+            ((1.0 - low) * gait.jog, gait.cadence * settings.jog_seconds),
+            (low * (1.0 - creeping), 1.0),
+            (low * creeping, creep),
+        ]) {
+            *way = weight;
             // Wings keep one beat whatever the pace, so that the ways of
             // flying can be mixed.
             play.time += if species.anatomy().flies {
@@ -391,7 +477,31 @@ pub(super) fn animate(time: Res<Time>, library: Res<Library>, mut bodies: Query<
                 None
             }
         });
-        motion.act(wanted, dt);
+        let swing = match action {
+            Action::Swinging {
+                attack, elapsed, ..
+            } => weapon.map(|weapon| (weapon.attack(*attack), *elapsed)),
+            _ => None,
+        };
+        // Legs run on under a swing for as long as the body does.
+        let striding = swing.map_or(0.0, |(attack, _)| {
+            if attack.strides {
+                smooth(((flow.speed() - 0.8) / 1.8).clamp(0.0, 1.0))
+            } else {
+                0.0
+            }
+        });
+        motion.stride.smooth_nudge(&striding, 16.0, dt);
+        let fade = match (swing, wanted) {
+            (Some((attack, elapsed)), _) => {
+                let tip = |joints: Joints| joints[Joint::Tip as usize];
+                let there = tip(moves.joints(attack.clip, elapsed));
+                fade_into(attack, elapsed, tip(motion.joints(moves)).distance(there))
+            }
+            (None, Some((clip, _))) => fade_in(clip),
+            (None, None) => FADE_OUT,
+        };
+        motion.act(wanted, fade, dt);
         motion.settle();
     }
 }
@@ -411,6 +521,22 @@ fn action_clip(
             attack, elapsed, ..
         } => weapon.map(|weapon| (weapon.attack(*attack).clip, *elapsed)),
         Action::Dodging { elapsed, .. } => Some((Clip::Roll, elapsed * ROLL_TRAVEL / dodge.travel)),
+        Action::Stepping {
+            elapsed,
+            way,
+            heading,
+        } => {
+            let ahead = Facing(*heading).direction();
+            // To the right when `across` is positive.
+            let (along, across) = (way.dot(ahead), ahead.perp_dot(*way));
+            let clip = match (along.abs() >= across.abs(), along > 0.0, across > 0.0) {
+                (true, true, _) => Clip::StepAhead,
+                (true, false, _) => Clip::StepBack,
+                (false, _, true) => Clip::StepRight,
+                (false, _, false) => Clip::StepLeft,
+            };
+            Some((clip, *elapsed))
+        }
         Action::Parrying { elapsed, .. } => {
             // Snap up, hold while it can catch a blow, then lower quickly.
             let held = weapon.map_or(0.0, |weapon| weapon.parry.window);
@@ -508,7 +634,11 @@ mod tests {
         let dt = 1.0 / 60.0;
         let mut motion = Motion::default();
         let show = |motion: &mut Motion, wanted| {
-            motion.act(wanted, dt);
+            motion.act(
+                wanted,
+                wanted.map_or(FADE_OUT, |(clip, _)| fade_in(clip)),
+                dt,
+            );
             motion.settle();
             motion.joints(moves)
         };
@@ -533,7 +663,7 @@ mod tests {
         for _ in 0..30 {
             before = show(&mut motion, None);
         }
-        let standing = moves.joints(Clip::Guard, 0.0);
+        let standing = moves.joints(Clip::Idle, 0.0);
         assert!(before[0].distance(standing[0]) < 1e-4);
     }
 }

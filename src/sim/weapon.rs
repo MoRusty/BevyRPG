@@ -16,6 +16,9 @@ pub struct Weapon {
     pub parry: Parry,
     /// The swing that finishes someone whose posture is broken.
     pub finisher: Option<usize>,
+    /// The swings that come out of a roll, and right after a narrow escape.
+    pub roll_cut: Option<usize>,
+    pub counter: Option<usize>,
 }
 
 /// What strikes: everything between two joints, and the metres from the middle
@@ -42,14 +45,20 @@ pub struct Attack {
     pub throws: &'static [(f32, Wave)],
     /// Swords of qi that it calls, and when.
     pub volley: Option<(f32, Volley)>,
+    /// Where in the clip it begins when it follows another swing or a step.
+    pub lead_in: f32,
+    /// Whether the legs may keep running under it.
+    pub strides: bool,
     /// Metres stepped forward while winding up, besides what the clip travels.
     /// Keeps up with a victim who was just driven back.
     pub step_in: f32,
     /// When the next swing of a combo may follow, and which one that is.
     pub chain_at: f32,
     pub next: usize,
-    /// When the wielder may roll, jump or parry out of it.
+    /// When the wielder may roll, step, jump or parry out of it for good, and
+    /// before that, while no blade is on its way.
     pub recover_at: f32,
+    pub feints: &'static [(f32, f32)],
     /// When the wielder may walk out of it.
     pub free_at: f32,
 }
@@ -122,10 +131,13 @@ impl Attack {
         cuts: &[],
         throws: &[],
         volley: None,
+        lead_in: 0.0,
+        strides: false,
         step_in: 0.0,
         chain_at: 0.0,
         next: 0,
         recover_at: 0.0,
+        feints: &[],
         free_at: 0.0,
     };
 
@@ -141,6 +153,26 @@ impl Attack {
             .iter()
             .find(|(until, _)| time < *until)
             .map_or(1.0, |(_, rate)| *rate)
+    }
+
+    /// Whether the wielder may roll, step, jump or parry out of it by now.
+    pub fn may_leave(&self, time: f32) -> bool {
+        time >= self.recover_at
+            || self
+                .feints
+                .iter()
+                .any(|(from, to)| (*from..*to).contains(&time))
+    }
+
+    /// Seconds that it takes to get from one time in the clip to another.
+    pub fn takes(&self, from: f32, to: f32) -> f32 {
+        let mut start = 0.0;
+        let mut seconds = 0.0;
+        for &(until, rate) in self.rates.iter().chain(&[(f32::MAX, 1.0)]) {
+            seconds += (to.min(until) - from.max(start)).max(0.0) / rate;
+            start = until;
+        }
+        seconds
     }
 
     /// Metres of `step_in` taken by `time`.
@@ -183,6 +215,10 @@ impl Weapon {
     pub const MYRIAD: usize = 10;
     /// For someone whose posture is broken.
     pub const EXECUTION: usize = 11;
+    /// Up from the ground, out of a roll.
+    pub const ROLL_CUT: usize = 12;
+    /// Drawn from the hip at whoever just missed.
+    pub const COUNTER: usize = 13;
 
     pub fn sword() -> Self {
         const LIGHT: Cut = Cut {
@@ -201,34 +237,40 @@ impl Weapon {
             spread: 0.05,
             force: Force::new(20.0, 0.6, 5.0, false),
         };
-        const SWORD: [Attack; 12] = [
+        const SWORD: [Attack; 14] = [
             Attack {
                 clip: Clip::SlashRising,
                 stamina: 16.0,
-                rates: &[(0.17, 0.45), (0.30, 1.0), (0.43, 0.7), (9.0, 1.1)],
+                rates: &[(0.17, 0.60), (0.30, 1.0), (0.43, 0.9), (9.0, 1.1)],
                 edges: BLADE,
                 cuts: &[Cut {
                     from: 0.195,
                     to: 0.285,
                     ..LIGHT
                 }],
-                chain_at: 0.40,
+                lead_in: 0.05,
+                strides: true,
+                chain_at: 0.34,
                 next: Weapon::LEVEL,
-                recover_at: 0.36,
-                free_at: 0.60,
+                recover_at: 0.30,
+                feints: &[(0.0, 0.185)],
+                free_at: 0.44,
                 ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::SlashLevel,
                 stamina: 16.0,
-                rates: &[(0.19, 0.45), (0.31, 1.0), (0.53, 0.9), (9.0, 1.1)],
+                rates: &[(0.19, 0.60), (0.31, 1.0), (0.53, 1.0), (9.0, 1.1)],
                 edges: BLADE,
                 cuts: &[LIGHT],
+                lead_in: 0.05,
+                strides: true,
                 step_in: 0.65,
-                chain_at: 0.45,
+                chain_at: 0.38,
                 next: Weapon::FINISH,
-                recover_at: 0.40,
-                free_at: 0.72,
+                recover_at: 0.32,
+                feints: &[(0.0, 0.19)],
+                free_at: 0.48,
                 ..Attack::PLAIN
             },
             Attack {
@@ -249,23 +291,27 @@ impl Weapon {
                     },
                 ],
                 step_in: 0.65,
-                chain_at: 1.15,
+                chain_at: 0.98,
                 next: Weapon::RISING,
-                recover_at: 0.95,
-                free_at: 1.15,
+                recover_at: 0.76,
+                feints: &[(0.0, 0.06), (0.23, 0.58)],
+                free_at: 0.92,
                 ..Attack::PLAIN
             },
             Attack {
                 clip: Clip::SlashLow,
                 stamina: 16.0,
-                rates: &[(0.19, 0.45), (0.31, 1.0), (0.53, 0.9), (9.0, 1.1)],
+                rates: &[(0.19, 0.60), (0.31, 1.0), (0.53, 1.0), (9.0, 1.1)],
                 edges: BLADE,
                 cuts: &[LIGHT],
+                lead_in: 0.05,
+                strides: true,
                 step_in: 0.65,
-                chain_at: 0.45,
+                chain_at: 0.38,
                 next: Weapon::FINISH,
-                recover_at: 0.40,
-                free_at: 0.72,
+                recover_at: 0.32,
+                feints: &[(0.0, 0.19)],
+                free_at: 0.48,
                 ..Attack::PLAIN
             },
             Attack {
@@ -280,8 +326,9 @@ impl Weapon {
                 }],
                 chain_at: 0.60,
                 next: Weapon::RISING,
-                recover_at: 0.56,
-                free_at: 0.80,
+                recover_at: 0.54,
+                feints: &[(0.0, 0.17)],
+                free_at: 0.68,
                 ..Attack::PLAIN
             },
             Attack {
@@ -294,10 +341,11 @@ impl Weapon {
                     to: 0.59,
                     force: Force::new(38.0, 1.0, 10.0, true),
                 }],
-                chain_at: 0.95,
+                chain_at: 0.85,
                 next: Weapon::RISING,
-                recover_at: 0.85,
-                free_at: 1.05,
+                recover_at: 0.68,
+                feints: &[(0.0, 0.10)],
+                free_at: 0.85,
                 ..Attack::PLAIN
             },
             Attack {
@@ -319,10 +367,11 @@ impl Weapon {
                     },
                 )],
                 qi: 0.5,
-                chain_at: 0.45,
+                strides: true,
+                chain_at: 0.40,
                 next: Weapon::LEVEL,
-                recover_at: 0.40,
-                free_at: 0.62,
+                recover_at: 0.31,
+                free_at: 0.48,
                 ..Attack::PLAIN
             },
             Attack {
@@ -509,6 +558,40 @@ impl Weapon {
                 free_at: 1.70,
                 ..Attack::PLAIN
             },
+            Attack {
+                clip: Clip::RollCut,
+                stamina: 18.0,
+                rates: &[(0.16, 1.0), (0.31, 0.95), (9.0, 1.0)],
+                edges: BLADE,
+                cuts: &[Cut {
+                    from: 0.18,
+                    to: 0.31,
+                    force: Force::new(24.0, 0.65, 6.0, false),
+                }],
+                chain_at: 0.42,
+                next: Weapon::LEVEL,
+                recover_at: 0.34,
+                feints: &[(0.0, 0.16)],
+                free_at: 0.52,
+                ..Attack::PLAIN
+            },
+            Attack {
+                clip: Clip::Counter,
+                stamina: 10.0,
+                reach: 0.5,
+                rates: &[(0.14, 0.9), (0.28, 1.0), (0.45, 0.8), (9.0, 1.1)],
+                edges: BLADE,
+                cuts: &[Cut {
+                    from: 0.165,
+                    to: 0.28,
+                    force: Force::new(44.0, 1.0, 8.0, true),
+                }],
+                chain_at: 0.55,
+                next: Weapon::LEVEL,
+                recover_at: 0.40,
+                free_at: 0.65,
+                ..Attack::PLAIN
+            },
         ];
         Self {
             attacks: &SWORD,
@@ -519,6 +602,8 @@ impl Weapon {
                 cover: 75_f32.to_radians(),
             },
             finisher: Some(Weapon::EXECUTION),
+            roll_cut: Some(Weapon::ROLL_CUT),
+            counter: Some(Weapon::COUNTER),
         }
     }
 
@@ -567,6 +652,8 @@ impl Weapon {
             attacks: &JAWS,
             parry: Parry::NONE,
             finisher: None,
+            roll_cut: None,
+            counter: None,
         }
     }
 
@@ -616,6 +703,8 @@ impl Weapon {
             attacks: &HORNS,
             parry: Parry::NONE,
             finisher: None,
+            roll_cut: None,
+            counter: None,
         }
     }
 
@@ -665,6 +754,8 @@ impl Weapon {
             attacks: &BAT,
             parry: Parry::NONE,
             finisher: None,
+            roll_cut: None,
+            counter: None,
         }
     }
 
@@ -722,6 +813,8 @@ impl Weapon {
             attacks: &SPIDER,
             parry: Parry::NONE,
             finisher: None,
+            roll_cut: None,
+            counter: None,
         }
     }
 
@@ -818,6 +911,8 @@ impl Weapon {
             attacks: &DRAGON,
             parry: Parry::NONE,
             finisher: None,
+            roll_cut: None,
+            counter: None,
         }
     }
 

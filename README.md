@@ -18,7 +18,8 @@ Nobody is ever invulnerable, you included. A blow lands if it touches the body, 
 
 - **Qi** is the three jewels above your health. Hits, parries and narrow dodges fill them; techniques spend them. Light blows can't knock you out of a technique, but they still hurt.
 - **Posture** is the yellow bar. Blows and parries shake it, and rest restores it. Once it fills, its owner is wide open: attack from close by to execute them.
-- **Slipping a blade** means letting it pass within a hand's width. Time slows for a moment and you gather qi.
+- **Slipping a blade** means letting it pass within a hand's width. Time slows for a moment and you gather qi. Attack right after it for a counter that closes the gap by itself.
+- **Moves flow into each other.** You can dodge out of a wind-up and soon after a cut, but not while the blade is moving. A swing keeps your running speed, a combo carries on after a sidestep, and attacking out of a roll cuts up from the ground.
 
 ## Running it
 
@@ -47,7 +48,7 @@ The first build takes a while. Add `--release` for the fastest version.
 | 4 | Myriad Swords: sixteen flying swords that seek out enemies (3 breaths) |
 | Left Ctrl | Duck; attack while ducking for a low sweep |
 | Space | Jump |
-| Left Shift | Roll |
+| Left Shift | Sidestep; press again to roll, or while ducking to roll at once |
 | Left Alt | Walk |
 | Q, E or middle-drag | Turn the camera |
 | Mouse wheel | Zoom |

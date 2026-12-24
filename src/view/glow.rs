@@ -108,7 +108,15 @@ impl Hue {
     /// What a species' attack is drawn in.
     pub fn of(species: Species, clip: Clip) -> Self {
         match (species, clip) {
-            (_, Clip::MoonTide | Clip::SlashRising) => Self::MOON,
+            (
+                _,
+                Clip::MoonTide
+                | Clip::SlashRising
+                | Clip::Launcher
+                | Clip::Cleave
+                | Clip::Whirl
+                | Clip::Light4,
+            ) => Self::MOON,
             (_, Clip::Lotus) => Self::LOTUS,
             (_, Clip::HeavenSplitter) => Self::GOLD,
             (_, Clip::MyriadSwords | Clip::Counter) => Self::JADE,

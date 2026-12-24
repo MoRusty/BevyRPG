@@ -58,6 +58,17 @@ fn source(clip: Clip) -> Option<(&'static str, usize)> {
         Clip::StepRight => (TECHNIQUES, 8),
         Clip::RollCut => (TECHNIQUES, 9),
         Clip::Counter => (TECHNIQUES, 10),
+        Clip::Light1 => (TECHNIQUES, 11),
+        Clip::Light2 => (TECHNIQUES, 12),
+        Clip::Light3 => (TECHNIQUES, 13),
+        Clip::Light4 => (TECHNIQUES, 14),
+        Clip::Heavy1 => (TECHNIQUES, 15),
+        Clip::Heavy2 => (TECHNIQUES, 16),
+        Clip::Heavy3 => (TECHNIQUES, 17),
+        Clip::Launcher => (TECHNIQUES, 18),
+        Clip::Cleave => (TECHNIQUES, 19),
+        Clip::Whirl => (TECHNIQUES, 20),
+        Clip::RunCut => (TECHNIQUES, 21),
         // The rest belong to beasts.
         _ => return None,
     })

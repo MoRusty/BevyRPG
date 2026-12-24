@@ -27,7 +27,7 @@ use bevy::prelude::*;
 pub use collision::{Footing, GroundRules};
 pub use combat::{
     Action, ActionIntent, CombatRules, Commitment, Dodge, Drive, DuckIntent, Evaded, Flow, Health,
-    Hit, HitPause, Move, Parried, Realm, Revives, Stagger, Stamina, Step, Tempo,
+    Hit, HitPause, Loaded, Move, Parried, Realm, Revives, Stagger, Stamina, Step, Tempo,
 };
 pub use contact::Part;
 pub use hunting::{Habit, Hunter, bat, bull, dragon, spider, wolf};
@@ -152,6 +152,7 @@ impl Plugin for SimPlugin {
     Dodge,
     Flow,
     HitPause,
+    Loaded,
     Commitment,
     Qi,
     Posture,

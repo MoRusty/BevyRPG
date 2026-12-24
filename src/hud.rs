@@ -5,7 +5,8 @@
 use bevy::prelude::*;
 
 use crate::sim::{
-    Action, Body, Evasion, Health, Opening, Player, Position, Posture, Qi, Stagger, Stamina, Weapon,
+    Action, Body, Evasion, Health, Loaded, Move, Opening, Player, Position, Posture, Qi, Stagger,
+    Stamina, Weapon,
 };
 
 const HEALTH: Color = Color::srgb(0.72, 0.13, 0.12);
@@ -27,11 +28,18 @@ impl Plugin for HudPlugin {
                     spawn_techniques,
                     spawn_move_list,
                     spawn_prompt,
+                    spawn_marks,
                 ),
             )
             .add_systems(
                 Update,
-                (fill_player_bars, light_techniques, place_bars, prompt),
+                (
+                    fill_player_bars,
+                    light_techniques,
+                    place_bars,
+                    prompt,
+                    show_loaded,
+                ),
             );
     }
 }
@@ -196,7 +204,7 @@ fn spawn_move_list(mut commands: Commands) {
         },
         BackgroundColor(BACKING),
         children![words(
-            "Left / right mouse  Slash / parry\n\
+            "Left / right mouse  Light / heavy cut, in any order     Q  Parry\n\
              R  Stab dash     F  Leaping slash     C  Sword wave\n\
              Shift  Sidestep, twice to roll     Space / Ctrl  Jump / duck\n\
              Hit, parry and narrowly dodge to gather qi"
@@ -232,6 +240,65 @@ fn spawn_prompt(mut commands: Commands) {
 
 #[derive(Component)]
 struct PromptText;
+
+/// One swing that is lined up, counted from the next one.
+#[derive(Component)]
+struct Mark(usize);
+
+fn spawn_marks(mut commands: Commands) {
+    commands
+        .spawn((
+            Name::new("Loaded swings"),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                bottom: Val::Px(98.0),
+                height: Val::Px(26.0),
+                column_gap: Val::Px(14.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            for index in 0..Loaded::MOST {
+                row.spawn((
+                    Mark(index),
+                    Node {
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    UiTransform::from_rotation(Rot2::degrees(45.0)),
+                    BackgroundColor(INK),
+                    BorderColor::all(BACKING),
+                    Visibility::Hidden,
+                ));
+            }
+        });
+}
+
+/// Small and pale for a quick cut, big and golden for a heavy one.
+fn show_loaded(
+    loaded: Single<&Loaded, With<Player>>,
+    mut marks: Query<(&Mark, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+) {
+    for (mark, mut node, mut colour, mut visibility) in &mut marks {
+        let Some(strike) = loaded.strikes().get(mark.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let (size, shade) = match strike {
+            Move::Heavy => (Val::Px(20.0), POSTURE),
+            _ => (Val::Px(12.0), INK),
+        };
+        if node.width != size {
+            node.width = size;
+            node.height = size;
+        }
+        colour.set_if_neq(BackgroundColor(shade));
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+}
 
 fn prompt(
     player: Single<(&Opening, &Evasion, &Action), With<Player>>,

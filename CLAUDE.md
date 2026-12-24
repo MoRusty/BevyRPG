@@ -17,9 +17,9 @@ One crate: a thin `main.rs` over a library. Each module exposes one plugin and k
 | `sim` | Game state, rules, combat and collision (Avian), in `FixedUpdate` | nothing else in the crate |
 | `input` | Raw devices -> named actions, in `PreUpdate` after `InputSystems` | nothing else in the crate |
 | `camera` | Camera modes and rigs | `input`, `sim` (read only) |
-| `player_control` | Actions + camera -> `MoveIntent`, `LookIntent`, `ActionIntent`, `DuckIntent` | `input`, `camera`, `sim` |
+| `player_control` | Actions + camera -> `MoveIntent`, `LookIntent`, `ActionIntent`, `Loaded`, `DuckIntent` | `input`, `camera`, `sim` |
 | `view` | Meshes, materials, lights, particles, cloth, interpolated `Transform`s | `sim` (read only) |
-| `hud` | Health, stamina, posture and qi, technique costs | `sim` (read only) |
+| `hud` | Health, stamina, posture and qi, technique costs, loaded cuts | `sim` (read only) |
 | `sound` | What is heard, and when | `sim` (read only) |
 
 Rules:
@@ -32,6 +32,7 @@ Rules:
 - Nobody is ever invulnerable. A blow lands if the blade touches the body, so dodging means not being there. Joint and blade positions come from `poses.txt`; after changing a clip, re-run `tools/bake_animations.pl` (people) or `tools/bake_beasts.pl`.
 - Kinds of body differ only in data: `Species::anatomy` (limbs, gait, weight), a `Weapon` (jaws and horns too) and, in `view`, a `Look`. A beast's joints reuse the human names.
 - `Flow` carries speed and a combo from one action to the next. An `Attack`'s `feints` and `recover_at` say when it may be dodged out of: never while a blade is on its way. Swings marked `strides` leave the legs to the gait, so clip poses and leg poses are weighted separately (`Play::weight`, `Play::legs`) in both `sim` and `view`.
+- Light and heavy presses go into `Loaded` and are taken from it one by one; everything else is an `ActionIntent` and goes first. `Attack::then` says which swing follows on a light and on a heavy press. The sword's combo clips all begin and end in the forge's `RIGHT` or `LEFT` pose, so a new one joins the rest; `tests/combo.rs` measures the gaps.
 - Techniques are `Attack`s that cost `qi` (`sim/qi.rs`): steel, parries and narrow dodges (`Slipped`) gather it, techniques never do. A light blow doesn't interrupt one. `Posture` that breaks leaves its owner open to the weapon's `finisher`.
 - Technique clips are written as key poses in `tools/forge_techniques.py` (run with Blender's Python; it also bakes the blade). Their looks are a `score` of beats in `view/techniques.rs`; all qi is drawn by `assets/shaders/qi.wesl` through `view/glow.rs`.
 - Only `camera/cinema.rs` slows time down, and only for the player's own moments.

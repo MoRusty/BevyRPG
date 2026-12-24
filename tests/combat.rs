@@ -258,7 +258,16 @@ fn attacking_repeatedly_runs_through_the_combo() {
             seen.push(attack);
         }
     }
-    assert_eq!(seen[..3], [Weapon::RISING, Weapon::LEVEL, Weapon::FINISH]);
+    assert_eq!(
+        seen[..5],
+        [
+            Weapon::LIGHT_1,
+            Weapon::LIGHT_2,
+            Weapon::LIGHT_3,
+            Weapon::LIGHT_4,
+            Weapon::LIGHT_1
+        ]
+    );
 }
 
 #[test]
@@ -578,7 +587,7 @@ fn a_whole_combo_can_land_on_someone_standing_still() {
     }
     let cuts: Vec<_> = hits(&app).iter().map(|hit| hit.damage).collect();
     assert!(cuts.len() >= 4, "{cuts:?}");
-    assert!(cuts.contains(&32.0), "the finisher missed: {cuts:?}");
+    assert!(cuts.contains(&28.0), "the last one missed: {cuts:?}");
 }
 
 #[test]

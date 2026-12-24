@@ -82,6 +82,17 @@ named!(Clip {
     StepRight = "Step_Right",
     RollCut = "Roll_Cut",
     Counter = "Counter",
+    Light1 = "Light_1",
+    Light2 = "Light_2",
+    Light3 = "Light_3",
+    Light4 = "Light_4",
+    Heavy1 = "Heavy_1",
+    Heavy2 = "Heavy_2",
+    Heavy3 = "Heavy_3",
+    Launcher = "Launcher",
+    Cleave = "Cleave",
+    Whirl = "Whirl",
+    RunCut = "Run_Cut",
 });
 
 named!(

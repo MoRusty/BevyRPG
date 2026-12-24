@@ -150,7 +150,7 @@ fn a_blade_on_its_way_cannot_be_called_back() {
     let mut app = arena(&[]);
     act(&mut app, Move::Attack, 0.1);
     let sword = Weapon::sword();
-    let cut = sword.attack(Weapon::RISING).cuts[0];
+    let cut = sword.attack(Weapon::LIGHT_1).cuts[0];
     loop {
         app.update();
         if let Action::Swinging { elapsed, .. } = *one::<Action, Player>(&mut app)
@@ -221,7 +221,7 @@ fn a_combo_goes_on_after_a_step() {
     ticks(&mut app, 16);
     act(&mut app, Move::Attack, 0.3);
     ticks(&mut app, 14);
-    assert_eq!(swinging(&mut app), Some(Weapon::LEVEL));
+    assert_eq!(swinging(&mut app), Some(Weapon::LIGHT_2));
 
     // But not for ever.
     let mut app = arena(&[]);
@@ -229,7 +229,7 @@ fn a_combo_goes_on_after_a_step() {
     ticks(&mut app, 180);
     act(&mut app, Move::Attack, 0.1);
     ticks(&mut app, 2);
-    assert_eq!(swinging(&mut app), Some(Weapon::RISING));
+    assert_eq!(swinging(&mut app), Some(Weapon::LIGHT_1));
 }
 
 /// The bystander swings; the player gets out of the way so many ticks later.

@@ -6,7 +6,8 @@ use crate::{
     camera::{CameraMode, TacticalRig},
     input::Actions,
     sim::{
-        Action, ActionIntent, DuckIntent, LookIntent, Move, MoveIntent, Player, Position, Weapon,
+        Action, ActionIntent, DuckIntent, Loaded, LookIntent, Move, MoveIntent, Player, Position,
+        Weapon,
     },
 };
 
@@ -102,9 +103,9 @@ fn queue_move(
     settings: Res<ControlSettings>,
     actions: Res<Actions>,
     mode: Res<State<CameraMode>>,
-    player: Single<(&mut ActionIntent, &mut DuckIntent, &Action), With<Player>>,
+    player: Single<(&mut ActionIntent, &mut Loaded, &mut DuckIntent, &Action), With<Player>>,
 ) {
-    let (mut intent, mut duck, action) = player.into_inner();
+    let (mut intent, mut loaded, mut duck, action) = player.into_inner();
     duck.0 = actions.duck && *mode.get() == CameraMode::Tactical;
     if *mode.get() == CameraMode::Free {
         return;
@@ -131,14 +132,22 @@ fn queue_move(
         (actions.stab, Move::Slash(Weapon::STAB)),
         (actions.leap, Move::Slash(Weapon::LEAP)),
         (actions.wave, Move::Slash(Weapon::WAVE)),
-        (actions.attack, Move::Attack),
     ];
     if let Some((_, wanted)) = pressed.into_iter().find(|(pressed, _)| *pressed) {
         if wanted.is_defence() {
+            // Getting out of the way comes before anything that was lined up.
+            loaded.clear();
             *intent = ActionIntent::new(wanted, settings.defence_buffer);
         } else if !pending.is_some_and(Move::is_defence) {
             *intent = ActionIntent::new(wanted, settings.move_buffer);
         }
+    }
+    // Cuts are lined up rather than begun: each follows when the body is ready.
+    if actions.attack {
+        loaded.push(Move::Attack);
+    }
+    if actions.heavy {
+        loaded.push(Move::Heavy);
     }
 }
 

@@ -124,9 +124,9 @@ impl Step {
 pub struct Flow {
     /// Speed brought into the current action.
     momentum: Vec2,
-    /// The swing that would come next in a combo that was walked or rolled out
+    /// The swings that could come next in a combo that was walked or rolled out
     /// of, and seconds for which that is remembered.
-    combo: Option<(usize, f32)>,
+    combo: Option<([usize; 2], f32)>,
 }
 
 impl Flow {
@@ -156,8 +156,9 @@ impl Default for Tempo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Move {
-    /// The next swing of a combo, or the first one. A low sweep while ducking.
+    /// The next swing of a combo, or the first one: a quick one or a heavy one.
     Attack,
+    Heavy,
     /// One particular swing of the weapon.
     Slash(usize),
     Jump,
@@ -173,6 +174,44 @@ impl Move {
     /// Whether it is meant to keep someone from harm.
     pub fn is_defence(self) -> bool {
         matches!(self, Self::Jump | Self::Dodge | Self::Step | Self::Parry)
+    }
+
+    /// Its place among the two ways to go on with a combo, if it does.
+    fn strike(self) -> Option<usize> {
+        match self {
+            Self::Attack => Some(0),
+            Self::Heavy => Some(1),
+            _ => None,
+        }
+    }
+}
+
+/// Swings lined up to follow one another, each as soon as the body is ready for
+/// it. A blow, or having to wait for too long, scatters them.
+#[derive(Component, Clone, Debug, Default)]
+pub struct Loaded {
+    strikes: Vec<Move>,
+    /// Seconds that the first has waited with nothing to wait for.
+    waited: f32,
+}
+
+impl Loaded {
+    pub const MOST: usize = 3;
+
+    /// Lines up one more, unless there are enough. Only `Attack` and `Heavy`.
+    pub fn push(&mut self, strike: Move) {
+        if self.strikes.len() < Self::MOST && strike.strike().is_some() {
+            self.strikes.push(strike);
+            self.waited = 0.0;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.strikes.clear();
+    }
+
+    pub fn strikes(&self) -> &[Move] {
+        &self.strikes
     }
 }
 
@@ -355,6 +394,10 @@ pub struct CombatRules {
     pub drag: f32,
     /// Seconds for which a combo that was left is remembered.
     pub combo_memory: f32,
+    /// Seconds that a loaded swing waits while it can't begin.
+    pub load_memory: f32,
+    /// Speed ahead from which a combo begins with a bound.
+    pub run_cut_speed: f32,
 }
 
 impl Default for CombatRules {
@@ -395,6 +438,8 @@ impl Default for CombatRules {
             stride: 0.6,
             drag: 5.0,
             combo_memory: 0.7,
+            load_memory: 0.4,
+            run_cut_speed: 4.2,
         }
     }
 }
@@ -424,7 +469,7 @@ pub struct Parried {
 
 type Fighter = (
     &'static mut Action,
-    &'static mut ActionIntent,
+    (&'static mut ActionIntent, &'static mut Loaded),
     &'static mut Stamina,
     &'static mut HitPause,
     &'static mut Commitment,
@@ -459,7 +504,7 @@ pub(super) fn advance(
     let dt = time.delta_secs();
     for (
         mut action,
-        mut intent,
+        (mut intent, mut loaded),
         mut stamina,
         mut pause,
         mut commitment,
@@ -502,13 +547,37 @@ pub(super) fn advance(
 
         let ahead = look.0.unwrap_or(facing.direction());
         let moving = movement.0 != Vec2::ZERO || ducking.0;
-        // The swing that follows if this one is chained.
-        let mut next = match flow.combo {
-            _ if crouch.0 > 0.5 => Weapon::LOW,
-            Some((next, _)) => next,
-            None => Weapon::RISING,
+        if matches!(
+            *action,
+            Action::Staggered { elapsed: 0.0, .. } | Action::Dead { .. }
+        ) {
+            loaded.clear();
+        }
+        if matches!(*action, Action::Free | Action::Staggered { .. }) {
+            loaded.waited += dt;
+            if loaded.waited > rules.load_memory {
+                loaded.clear();
+            }
+        } else {
+            loaded.waited = 0.0;
+        }
+        // Whatever is pressed on its own goes ahead of what is lined up.
+        let lined_up = intent.0.is_none();
+        let wanted = intent.wanted().or(loaded.strikes.first().copied());
+        let strike = wanted.and_then(Move::strike);
+
+        // The swings that follow if this one is chained.
+        let running = velocity.0.dot(ahead) > rules.run_cut_speed;
+        let mut next = match (weapon, flow.combo) {
+            (Some(weapon), _) if crouch.0 > 0.5 => weapon.low_openers,
+            (_, Some((next, _))) => next,
+            (Some(weapon), None) => match weapon.run_cut {
+                Some(bound) if running && *action == Action::Free => [bound, weapon.openers[1]],
+                _ => weapon.openers,
+            },
+            _ => [0; 2],
         };
-        let countering = evasion.can_counter() && intent.wanted() == Some(Move::Attack);
+        let countering = evasion.can_counter() && strike.is_some();
         let was = action.clone();
         // Whether the character would be done even if nothing came next.
         let mut over = true;
@@ -536,15 +605,17 @@ pub(super) fn advance(
                     let aim = Facing::towards(ahead).0;
                     *heading = Facing(*heading).turned_towards(aim, turn).0;
                 }
-                next = attack.next;
+                next = attack.then;
                 let end = if moving {
                     attack.free_at
                 } else {
                     moves.length(attack.clip)
                 };
                 over = *elapsed >= end;
-                over || match intent.wanted() {
-                    Some(Move::Attack | Move::Slash(_)) => *elapsed >= attack.chain_at,
+                over || match wanted {
+                    Some(Move::Attack | Move::Heavy | Move::Slash(_)) => {
+                        *elapsed >= attack.chain_at
+                    }
                     Some(Move::Dodge | Move::Step | Move::Parry | Move::Jump) => {
                         attack.may_leave(*elapsed)
                     }
@@ -554,13 +625,13 @@ pub(super) fn advance(
             Action::Dodging { elapsed, .. } => {
                 *elapsed += dt;
                 over = *elapsed >= dodge.done_at;
-                let cutting = intent.wanted() == Some(Move::Attack) && *elapsed >= dodge.cut_at;
+                let cutting = strike.is_some() && *elapsed >= dodge.cut_at;
                 over || cutting || (countering && *elapsed >= dodge.step.free_at)
             }
             Action::Stepping { elapsed, .. } => {
                 *elapsed += dt;
                 over = *elapsed >= dodge.step.done_at;
-                over || match intent.wanted() {
+                over || match wanted {
                     Some(Move::Dodge) => *elapsed >= dodge.step.roll_at,
                     Some(Move::Step) | None => false,
                     Some(_) => *elapsed >= dodge.step.free_at,
@@ -584,7 +655,7 @@ pub(super) fn advance(
                     Stagger::Broken => rules.broken_clear,
                     _ => f32::MAX,
                 };
-                let leaving = matches!(intent.wanted(), Some(Move::Dodge | Move::Step));
+                let leaving = matches!(wanted, Some(Move::Dodge | Move::Step));
                 over || (*elapsed >= clear && leaving)
             }
             Action::Dead { elapsed, .. } => {
@@ -596,7 +667,7 @@ pub(super) fn advance(
         let grounded = !matches!(*footing, Footing::Falling { .. });
         if (finished || *action == Action::Free)
             && grounded
-            && let Some(wanted) = intent.wanted()
+            && let Some(wanted) = wanted
         {
             let elapsed = 0.0;
             let heading = Facing::towards(ahead).0;
@@ -631,11 +702,11 @@ pub(super) fn advance(
                 .and_then(|weapon| weapon.roll_cut)
                 .filter(|_| matches!(was, Action::Dodging { .. }));
             let started = match wanted {
-                Move::Attack => match (finisher, counter, roll_cut) {
+                Move::Attack | Move::Heavy => match (finisher, counter, roll_cut) {
                     (Some((attack, way)), ..) => swing(attack, Facing::towards(way).0),
                     (_, Some((attack, offset)), _) => swing(attack, Facing::towards(offset).0),
                     (.., Some(attack)) => swing(attack, heading),
-                    _ => swing(next, heading),
+                    _ => swing(next[strike.unwrap_or(0)], heading),
                 },
                 Move::Slash(attack) => swing(attack, heading),
                 Move::Parry => weapon
@@ -695,11 +766,15 @@ pub(super) fn advance(
                 }
                 if let (Action::Swinging { attack, .. }, Some(weapon)) = (&was, weapon) {
                     let still = matches!(started, Action::Swinging { .. });
-                    let next = weapon.attack(*attack).next;
+                    let next = weapon.attack(*attack).then;
                     flow.combo = (!still).then_some((next, rules.combo_memory));
                 }
                 stamina.current -= cost;
                 stamina.rested = 0.0;
+                if lined_up {
+                    loaded.strikes.remove(0);
+                    loaded.waited = 0.0;
+                }
                 intent.0 = None;
                 *action = started;
                 if wanted == Move::Jump {
@@ -716,7 +791,7 @@ pub(super) fn advance(
         if *action == Action::Free
             && let (Action::Swinging { attack, .. }, Some(weapon)) = (&was, weapon)
         {
-            flow.combo = Some((weapon.attack(*attack).next, rules.combo_memory));
+            flow.combo = Some((weapon.attack(*attack).then, rules.combo_memory));
         }
         intent.fade(dt);
 

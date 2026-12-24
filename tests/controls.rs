@@ -4,6 +4,7 @@ use bevy::{
     input::{
         ButtonState, InputPlugin as DevicePlugin,
         keyboard::{Key, KeyboardInput},
+        mouse::MouseButtonInput,
     },
     prelude::*,
     state::app::StatesPlugin,
@@ -13,7 +14,7 @@ use bevy_rpg::{
     camera::{CameraMode, CameraPlugin},
     input::InputPlugin,
     player_control::PlayerControlPlugin,
-    sim::{Action, Level, Player, Position, SimPlugin, Weapon},
+    sim::{Action, Level, Loaded, Move, Player, Position, SimPlugin, Weapon},
 };
 
 fn game_app() -> App {
@@ -141,6 +142,40 @@ fn number_keys_perform_techniques() {
             "{key_code:?}: {action:?}"
         );
     }
+}
+
+#[test]
+fn clicks_line_up_cuts_and_q_parries_instead() {
+    let mut app = game_app();
+    let click = |app: &mut App, button| {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(MouseButtonInput {
+                button,
+                state,
+                window: Entity::PLACEHOLDER,
+            });
+            run(app, 1);
+        }
+    };
+    click(&mut app, MouseButton::Left);
+    click(&mut app, MouseButton::Left);
+    click(&mut app, MouseButton::Right);
+    let world = app.world_mut();
+    let mut players = world.query_filtered::<(&Action, &Loaded), With<Player>>();
+    let (action, loaded) = players.single(world).unwrap();
+    assert!(
+        matches!(action, Action::Swinging { attack, .. } if *attack == Weapon::LIGHT_1),
+        "{action:?}"
+    );
+    assert_eq!(loaded.strikes(), [Move::Attack, Move::Heavy]);
+
+    key(&mut app, KeyCode::KeyQ, ButtonState::Pressed);
+    run(&mut app, 30);
+    let world = app.world_mut();
+    let mut players = world.query_filtered::<(&Action, &Loaded), With<Player>>();
+    let (action, loaded) = players.single(world).unwrap();
+    assert!(matches!(action, Action::Parrying { .. }), "{action:?}");
+    assert!(loaded.strikes().is_empty());
 }
 
 #[test]

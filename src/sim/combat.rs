@@ -398,6 +398,11 @@ pub struct CombatRules {
     pub load_memory: f32,
     /// Speed ahead from which a combo begins with a bound.
     pub run_cut_speed: f32,
+    /// How much a blade's speed matters where it lands: the power of its speed,
+    /// next to what the cut usually has, that its force grows with, and the
+    /// least and most that this makes of it.
+    pub swiftness: f32,
+    pub swift: (f32, f32),
 }
 
 impl Default for CombatRules {
@@ -440,6 +445,8 @@ impl Default for CombatRules {
             combo_memory: 0.7,
             load_memory: 0.4,
             run_cut_speed: 4.2,
+            swiftness: 0.6,
+            swift: (0.7, 1.3),
         }
     }
 }
@@ -456,6 +463,8 @@ pub struct Hit {
     pub direction: Vec3,
     /// How hard it feels, from 0 to 1. A killing blow is as heavy as they come.
     pub weight: f32,
+    /// What the speed of the blade made of its force: 1 is usual.
+    pub swiftness: f32,
 }
 
 /// A blow was knocked aside.
@@ -881,7 +890,7 @@ pub(super) fn advance(
 }
 
 type Combatant = (
-    (Entity, &'static Species, &'static Realm),
+    (Entity, &'static Species, &'static Realm, &'static Velocity),
     &'static Position,
     &'static PreviousPosition,
     &'static Facing,
@@ -930,7 +939,7 @@ pub(super) fn strike(
     let solid = SpatialQueryFilter::from_mask(Layer::Solid);
 
     for (
-        (attacker, species, _),
+        (attacker, species, _, velocity),
         position,
         previous,
         facing,
@@ -978,8 +987,17 @@ pub(super) fn strike(
             let joints_at = |moment| motion::placed(moves.joints(attack.clip, moment), feet, yaw);
             let (now, earlier) = (joints_at(moment), joints_at(moment - 0.01));
 
-            for ((target, victim, _), there, _, target_facing, _, pose, guard, target_action, ..) in
-                &combatants
+            for (
+                (target, victim, _, fleeing),
+                there,
+                _,
+                target_facing,
+                _,
+                pose,
+                guard,
+                target_action,
+                ..,
+            ) in &combatants
             {
                 if target == attacker
                     || there.0.distance(position.0) > FAR
@@ -1010,9 +1028,25 @@ pub(super) fn strike(
                     })?;
                     let was = attack.edge(&earlier, from, to);
                     let direction = (edge.0 + edge.1 - was.0 - was.1).normalize_or_zero();
-                    Some((body_part, point, direction))
+                    // Slow near the hilt, fast near the tip.
+                    let long = edge.1 - edge.0;
+                    let along = (point - edge.0).dot(long) / long.length_squared().max(1e-6);
+                    let along = along.clamp(0.0, 1.0);
+                    let struck_at = edge.0.lerp(edge.1, along);
+                    let swung = (struck_at - was.0.lerp(was.1, along)) / 0.01;
+                    let closing = (velocity.0 - fleeing.0).extend(0.0).xzy();
+                    let speed = (swung * attack.rate(moment) + closing).length();
+                    let usual = attack.usual_speed(moves, cut, (from, to));
+                    let swift = if attack.even || attack.qi >= 1.0 {
+                        1.0
+                    } else {
+                        (speed / usual)
+                            .powf(rules.swiftness)
+                            .clamp(rules.swift.0, rules.swift.1)
+                    };
+                    Some((body_part, point, direction, swift))
                 });
-                let Some((body_part, point, direction)) = reaching else {
+                let Some((body_part, point, direction, swift)) = reaching else {
                     let near = attack.edges.iter().any(|&(from, to, girth)| {
                         let edge = attack.edge(&now, from, to);
                         contact::touch(edge, girth + rules.slip_margin, limbs, pose, part).is_some()
@@ -1035,14 +1069,15 @@ pub(super) fn strike(
                     hit: Hit {
                         attacker,
                         target,
-                        damage: cut.force.damage,
+                        damage: cut.force.damage * swift,
                         part: body_part,
                         point,
                         direction,
-                        weight: cut.force.weight,
+                        weight: (cut.force.weight * swift).min(1.0),
+                        swiftness: swift,
                     },
                     cut: Some(index),
-                    push: away * cut.force.push,
+                    push: away * cut.force.push * swift,
                     heavy: cut.force.heavy,
                     parried: guarding,
                     earns: attack.qi == 0.0,
@@ -1071,7 +1106,11 @@ pub(super) fn land(
     } in blows.landed.drain(..)
     {
         let elapsed = 0.0;
-        let realm = |who| combatants.get(who).map_or(0, |((.., realm), ..)| realm.0);
+        let realm = |who| {
+            combatants
+                .get(who)
+                .map_or(0, |((.., realm, _), ..)| realm.0)
+        };
         let above = i32::from(realm(hit.target)) - i32::from(realm(hit.attacker));
         if above > 0 {
             hit.damage *= rules.realm_damage.powi(above);
@@ -1106,7 +1145,7 @@ pub(super) fn land(
         // Whoever threw something doesn't feel it land.
         if let Some(cut) = cut
             && let Ok((
-                (_, species, _),
+                (_, species, ..),
                 ..,
                 mut action,
                 _,
@@ -1144,7 +1183,7 @@ pub(super) fn land(
             }
         }
         let Ok((
-            (_, species, _),
+            (_, species, ..),
             ..,
             weapon,
             mut action,

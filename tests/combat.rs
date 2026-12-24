@@ -454,7 +454,8 @@ fn enough_blows_kill_then_the_partner_gets_back_up() {
         tries += 1;
         assert!(tries < 8, "never died");
     }
-    assert_eq!(hits(&app).len(), 5);
+    // From this close the blade isn't at its fastest.
+    assert!((5..=6).contains(&hits(&app).len()), "{tries}");
 
     // The dead don't block the way.
     seconds(&mut app, 1.0);
@@ -587,7 +588,9 @@ fn a_whole_combo_can_land_on_someone_standing_still() {
     }
     let cuts: Vec<_> = hits(&app).iter().map(|hit| hit.damage).collect();
     assert!(cuts.len() >= 4, "{cuts:?}");
-    assert!(cuts.contains(&28.0), "the last one missed: {cuts:?}");
+    // Only the last one is this hard, however fast the others are.
+    let last = cuts.iter().any(|damage| *damage > 24.0);
+    assert!(last, "the last one missed: {cuts:?}");
 }
 
 #[test]

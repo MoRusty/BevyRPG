@@ -20,6 +20,7 @@ Nobody is ever invulnerable, you included. A blow lands if it touches the body, 
 - **Posture** is the yellow bar. Blows and parries shake it, and rest restores it. Once it fills, its owner is wide open: attack from close by to execute them.
 - **Slipping a blade** means letting it pass within a hand's width. Time slows for a moment and you gather qi. Attack right after it for a counter that closes the gap by itself.
 - **Cuts are loaded.** The first click cuts at once. Up to three more line up behind it, shown as marks near the bottom of the screen, and each follows as soon as your body is ready. Dodging, jumping, parrying or getting hurt clears them.
+- **Distance matters.** A cut hits hardest with the fast outer part of the blade, up to 30% harder than usual, and as much as 30% softer when you crowd in close. Thrusts and techniques hit the same from anywhere.
 - **Moves flow into each other.** You can dodge out of a wind-up and soon after a cut, but not while the blade is moving. A swing keeps your running speed, a combo carries on after a sidestep, and attacking out of a roll cuts up from the ground.
 
 Mix light and heavy cuts in any order:

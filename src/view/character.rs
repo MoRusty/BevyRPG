@@ -10,8 +10,8 @@ use bevy::{
 };
 
 use crate::sim::{
-    Character, Clip, Facing, GAITS, LAYERS, Library, Motion, Play, PreviousMotion, PreviousTwist,
-    Recoil, Species, Twist, Weapon, bent_knee,
+    Character, Clip, Facing, GAITS, LAYERS, Library, Motion, Play, PreviousFacing, PreviousMotion,
+    PreviousTwist, Recoil, Species, Stance, Twist, Weapon, bent_knee,
 };
 
 const MODEL: &str = "characters/mannequin/AnimationLibrary_Godot_Standard.gltf";
@@ -463,25 +463,39 @@ fn playing(motion: &Motion) -> [Play; GAITS + LAYERS] {
     })
 }
 
+type Standing = (
+    &'static Species,
+    &'static Motion,
+    &'static PreviousMotion,
+    &'static Stance,
+    (&'static Facing, &'static PreviousFacing),
+);
+
 /// Bends the knees of legs that run under a swing, so that their feet stay on
-/// the ground however low the hips are held.
+/// the ground however low the hips are held, and of legs whose feet stay where
+/// they were set down.
 fn plant_legs(
     fixed: Res<Time<Fixed>>,
     library: Res<Library>,
-    characters: Query<(&Species, &Motion, &PreviousMotion)>,
+    characters: Query<Standing>,
     rigs: Query<&Rig>,
     mut joints: Query<&mut Transform>,
 ) {
     for rig in &rigs {
-        let Ok((species, motion, previous)) = characters.get(rig.character) else {
+        let Ok((species, motion, previous, stance, (facing, previous_facing))) =
+            characters.get(rig.character)
+        else {
             continue;
         };
         let moves = library.of(*species);
-        let sink = previous
-            .0
-            .sink(moves)
-            .lerp(motion.sink(moves), fixed.overstep_fraction());
-        if sink.abs() < 1e-3 {
+        let part = fixed.overstep_fraction();
+        let sink = previous.0.sink(moves).lerp(motion.sink(moves), part);
+        // Within the model, which looks the other way.
+        let turned = facing.interpolated(*previous_facing, part) * Quat::from_rotation_y(PI);
+        let shifts = stance
+            .shifts(part)
+            .map(|shift| turned.inverse() * shift + Vec3::Y * sink);
+        if shifts.iter().all(|shift| shift.length() < 1e-3) {
             continue;
         }
         let mut hips = Transform::IDENTITY;
@@ -490,7 +504,7 @@ fn plant_legs(
                 hips = hips * *joint;
             }
         }
-        for &[thigh, shin, foot] in &rig.legs {
+        for (&[thigh, shin, foot], shift) in rig.legs.iter().zip(shifts) {
             let Ok([mut thigh, mut shin, mut foot]) = joints.get_many_mut([thigh, shin, foot])
             else {
                 continue;
@@ -498,7 +512,7 @@ fn plant_legs(
             let upper = hips * *thigh;
             let lower = upper * *shin;
             let end = lower * *foot;
-            let target = end.translation + Vec3::Y * sink;
+            let target = end.translation + shift;
             let (hip, knee) = (upper.translation, lower.translation);
             let bent = bent_knee(hip, knee, end.translation, target);
             let turn = |from: Vec3, to: Vec3| {

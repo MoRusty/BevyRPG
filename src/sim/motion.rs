@@ -7,7 +7,8 @@ use bevy::prelude::*;
 
 use super::{
     Action, Attack, Dodge, DuckIntent, Facing, Flow, Footing, HitPause, LookIntent, MoveIntent,
-    Position, PreviousFacing, PreviousPosition, Recoil, Species, Stagger, Twist, Velocity, Weapon,
+    Position, PreviousFacing, PreviousPosition, Recoil, Species, Stagger, Stance, Tread, Twist,
+    Velocity, Weapon,
     poses::{Clip, JOINTS, Joint, Joints, Library, Moves},
 };
 
@@ -280,7 +281,7 @@ impl Motion {
     }
 }
 
-const LEGS: [[Joint; 4]; 2] = [
+pub(super) const LEGS: [[Joint; 4]; 2] = [
     [Joint::ThighL, Joint::KneeL, Joint::FootL, Joint::ToeL],
     [Joint::ThighR, Joint::KneeR, Joint::FootR, Joint::ToeR],
 ];
@@ -578,19 +579,60 @@ type Posed = (
     &'static Facing,
     &'static Twist,
     &'static Recoil,
+    &'static mut Stance,
+    (
+        &'static Action,
+        &'static Footing,
+        &'static Velocity,
+        &'static HitPause,
+    ),
 );
 
-pub(super) fn pose(library: Res<Library>, mut bodies: Query<Posed>) {
+pub(super) fn pose(
+    time: Res<Time>,
+    library: Res<Library>,
+    tread: Res<Tread>,
+    mut bodies: Query<Posed>,
+) {
     /// A jump of this many metres in one tick is not movement.
     const TELEPORT: f32 = 1.0;
-    for (species, mut pose, motion, position, previous, facing, twist, recoil) in &mut bodies {
+    for (
+        species,
+        mut pose,
+        motion,
+        position,
+        previous,
+        facing,
+        twist,
+        recoil,
+        mut stance,
+        (action, footing, velocity, pause),
+    ) in &mut bodies
+    {
         let mut joints = motion.joints(library.of(*species));
         let bend = Vec3::Y * twist.0 + recoil.turn(*facing, 1.0);
         species.bend(&mut joints, bend);
         pose.before = pose.now;
         pose.now = placed(joints, position.0, facing.0);
         let fresh = pose.before[0] == Vec3::ZERO;
-        if fresh || position.0.distance(previous.0) > TELEPORT {
+        let moved = fresh || position.0.distance(previous.0) > TELEPORT;
+        if moved {
+            *stance = Stance::default();
+        }
+        if species.anatomy().plants {
+            let standing = match action {
+                Action::Free => velocity.0.length() < tread.walking,
+                // Running legs carry on by themselves.
+                Action::Swinging { .. } => motion.stride < 0.3,
+                Action::Parrying { .. } => true,
+                Action::Staggered { cause, .. } => *cause != Stagger::Knocked,
+                Action::Dodging { .. } | Action::Stepping { .. } | Action::Dead { .. } => false,
+            };
+            let standing = standing && !matches!(footing, Footing::Falling { .. });
+            let dt = time.delta_secs() * pause.pace();
+            stance.plant(&mut pose.now, position.0.y, standing, &tread, dt);
+        }
+        if moved {
             pose.before = pose.now;
         }
     }

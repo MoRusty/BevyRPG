@@ -17,6 +17,7 @@ mod qi;
 mod recoil;
 mod sparring;
 mod species;
+mod stance;
 mod swords;
 mod waves;
 mod weapon;
@@ -46,6 +47,7 @@ pub use qi::{Broken, Evasion, Opening, Posture, Qi, Slipped};
 pub use recoil::Recoil;
 pub use sparring::{Phrase, Sparring};
 pub use species::{Anatomy, Limb, Species};
+pub use stance::{Stance, Tread};
 pub use swords::{FlyingSword, Stage, Volley};
 pub use waves::{Flying, Wave, WaveKind};
 pub use weapon::{Attack, Cut, Edge, Force, Parry, Weapon};
@@ -71,6 +73,7 @@ impl Plugin for SimPlugin {
             .init_resource::<Level>()
             .init_resource::<GroundRules>()
             .init_resource::<CombatRules>()
+            .init_resource::<Tread>()
             .init_resource::<combat::Blows>()
             .add_message::<Hit>()
             .add_message::<Parried>()
@@ -147,6 +150,7 @@ impl Plugin for SimPlugin {
     Motion,
     PreviousMotion,
     Pose,
+    Stance,
     Recoil,
     Tempo,
     Dodge,

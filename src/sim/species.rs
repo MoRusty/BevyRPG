@@ -40,6 +40,8 @@ pub struct Anatomy {
     /// Always on the wing. Its feet still mark the ground below it: how high
     /// it is up belongs to its animations.
     pub flies: bool,
+    /// Whether its feet grip the ground while it stands and fights.
+    pub plants: bool,
     /// The bones that turn towards what it looks at.
     bends: &'static [Bend],
 }
@@ -89,6 +91,7 @@ const HUMAN: Anatomy = Anatomy {
     steady: 0.0,
     topples: true,
     flies: false,
+    plants: true,
     // Backs bend in a way of their own.
     bends: &[],
 };
@@ -125,6 +128,7 @@ const WOLF: Anatomy = Anatomy {
     steady: 0.0,
     topples: true,
     flies: false,
+    plants: false,
     bends: NECK_AND_HEAD,
 };
 
@@ -162,6 +166,7 @@ const BULL: Anatomy = Anatomy {
     steady: 0.9,
     topples: false,
     flies: false,
+    plants: false,
     bends: NECK_AND_HEAD,
 };
 
@@ -193,6 +198,7 @@ const BAT: Anatomy = Anatomy {
     steady: 0.0,
     topples: true,
     flies: true,
+    plants: false,
     bends: NECK_AND_HEAD,
 };
 
@@ -231,6 +237,7 @@ const SPIDER: Anatomy = Anatomy {
     steady: 0.65,
     topples: false,
     flies: false,
+    plants: false,
     bends: &[(
         Joint::Neck,
         1.0,
@@ -268,6 +275,7 @@ const DRAGON: Anatomy = Anatomy {
     steady: 2.0,
     topples: false,
     flies: true,
+    plants: false,
     bends: NECK_AND_HEAD,
 };
 

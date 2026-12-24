@@ -41,6 +41,8 @@ struct Cloth {
     flare: f32,
     now: Vec<Vec3>,
     before: Vec<Vec3>,
+    /// Where the wearer's hips were.
+    hips: Vec3,
     /// Metres between two columns, for each row.
     across: Vec<f32>,
 }
@@ -131,6 +133,7 @@ fn dress(
                 rows,
                 drop,
                 flare,
+                hips: Vec3::ZERO,
                 now: Vec::new(),
                 before: Vec::new(),
                 across: Vec::new(),
@@ -220,6 +223,13 @@ fn hang(
     /// Seconds in each step, and the most steps in a frame.
     const STEP: f32 = 1.0 / 120.0;
     const MOST: u32 = 4;
+    /// Metres per second of the wearer's own movement that the cloth feels.
+    /// Beyond that it is carried along, or a quick step would blow it up like
+    /// a sail.
+    const WIND: f32 = 2.4;
+    /// Speed kept from one step to the next. Air slows cloth down, but much
+    /// more of it and a robe sinks like a parachute.
+    const AIR: f32 = 0.986;
     let steps = ((time.delta_secs() / STEP).ceil() as u32).min(MOST);
     let dt = (time.delta_secs() / steps.max(1) as f32).min(STEP * 1.5);
     let gust = |place: Vec3| {
@@ -260,6 +270,13 @@ fn hang(
                 .map(|row| cloth.now[row * columns].distance(cloth.now[row * columns + 1]))
                 .collect();
         }
+        let gone = if moved {
+            Vec3::ZERO
+        } else {
+            frame.hips - cloth.hips
+        };
+        cloth.hips = frame.hips;
+        let carried = gone - gone.clamp_length_max(WIND * time.delta_secs());
         let start: Vec<_> = cloth.now[..columns].to_vec();
         let legs = match cloth.cut {
             Cut::Skirt | Cut::Sash(_) => vec![
@@ -281,9 +298,9 @@ fn hang(
                 cloth.before[column] = cloth.now[column];
             }
             for index in columns..columns * rows {
-                let now = cloth.now[index];
-                // Air slows it down.
-                let speed = (now - cloth.before[index]) * 0.965;
+                let along = carried / steps as f32;
+                let now = cloth.now[index] + along;
+                let speed = (now - along - cloth.before[index]) * AIR;
                 let pull = Vec3::NEG_Y * 9.8 + gust(now);
                 cloth.before[index] = now;
                 cloth.now[index] = now + speed + pull * dt * dt;

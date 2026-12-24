@@ -196,6 +196,7 @@ pub(super) fn sweep(
                         point: contact.point,
                         direction: way,
                         weight: wave.force.weight,
+                        swiftness: 1.0,
                     },
                     cut: None,
                     push: flying.heading.direction() * wave.force.push,

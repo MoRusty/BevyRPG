@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::{
-    poses::{Clip, Joint, Joints},
+    poses::{Clip, Joint, Joints, Moves},
     swords::Volley,
     waves::{Wave, WaveKind},
 };
@@ -54,6 +54,9 @@ pub struct Attack {
     pub lead_in: f32,
     /// Whether the legs may keep running under it.
     pub strides: bool,
+    /// Whether it strikes as hard as ever however fast its edge is going, like
+    /// a thrust with the whole body behind it. Techniques always do.
+    pub even: bool,
     /// Metres stepped forward while winding up, besides what the clip travels.
     /// Keeps up with a victim who was just driven back.
     pub step_in: f32,
@@ -139,12 +142,19 @@ impl Attack {
         volley: None,
         lead_in: 0.0,
         strides: false,
+        even: false,
         step_in: 0.0,
         chain_at: 0.0,
         then: [0; 2],
         recover_at: 0.0,
         feints: &[],
         free_at: 0.0,
+    };
+
+    /// The same for beasts, whose whole weight is behind whatever they do.
+    const BODY: Self = Self {
+        even: true,
+        ..Self::PLAIN
     };
 
     /// Where one of its edges is, qi and all. Only a blade grows longer.
@@ -179,6 +189,24 @@ impl Attack {
             start = until;
         }
         seconds
+    }
+
+    /// Metres per second at which the business end of an edge goes through a
+    /// cut, on average.
+    pub fn usual_speed(&self, moves: &Moves, cut: &Cut, edge: (Joint, Joint)) -> f32 {
+        const LOOKS: usize = 8;
+        /// Most blows land this far along a blade.
+        const ALONG: f32 = 0.7;
+        const APART: f32 = 0.01;
+        let place = |time| {
+            let (from, to) = self.edge(&moves.joints(self.clip, time), edge.0, edge.1);
+            from.lerp(to, ALONG) + Vec3::Z * moves.travel(self.clip, time)
+        };
+        let speeds = (0..LOOKS).map(|look| {
+            let time = cut.from + (cut.to - cut.from) * (look as f32 + 0.5) / LOOKS as f32;
+            place(time).distance(place(time - APART)) / APART * self.rate(time)
+        });
+        (speeds.sum::<f32>() / LOOKS as f32).max(1.0)
     }
 
     /// Metres of `step_in` taken by `time`.
@@ -339,6 +367,7 @@ impl Weapon {
             },
             Attack {
                 clip: Clip::StabDash,
+                even: true,
                 stamina: 24.0,
                 rates: &[(0.17, 0.7), (0.52, 0.8), (0.70, 0.8), (9.0, 1.4)],
                 edges: BLADE,
@@ -553,6 +582,7 @@ impl Weapon {
             },
             Attack {
                 clip: Clip::Execution,
+                even: true,
                 unstoppable: true,
                 rates: &[
                     (0.21, 0.85),
@@ -871,7 +901,7 @@ impl Weapon {
                 then: [Weapon::BITE; 2],
                 recover_at: 1.10,
                 free_at: 1.15,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::Lunge,
@@ -887,7 +917,7 @@ impl Weapon {
                 then: [Weapon::BITE; 2],
                 recover_at: 1.40,
                 free_at: 1.40,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
         ];
         Self {
@@ -924,7 +954,7 @@ impl Weapon {
                 then: [Weapon::GORE; 2],
                 recover_at: 0.95,
                 free_at: 0.95,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::Charge,
@@ -941,7 +971,7 @@ impl Weapon {
                 then: [Weapon::GORE; 2],
                 recover_at: 3.0,
                 free_at: 3.0,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
         ];
         Self {
@@ -977,7 +1007,7 @@ impl Weapon {
                 chain_at: 1.20,
                 recover_at: 1.10,
                 free_at: 1.10,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::WingSlash,
@@ -995,7 +1025,7 @@ impl Weapon {
                 chain_at: 0.86,
                 recover_at: 0.80,
                 free_at: 0.80,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
         ];
         Self {
@@ -1036,7 +1066,7 @@ impl Weapon {
                 then: [Weapon::LEGS; 2],
                 recover_at: 0.72,
                 free_at: 0.72,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::Pounce,
@@ -1057,7 +1087,7 @@ impl Weapon {
                 then: [Weapon::LEGS; 2],
                 recover_at: 1.60,
                 free_at: 1.60,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
         ];
         Self {
@@ -1107,7 +1137,7 @@ impl Weapon {
                 chain_at: 1.05,
                 recover_at: 1.0,
                 free_at: 1.0,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::WingSlash,
@@ -1127,7 +1157,7 @@ impl Weapon {
                 chain_at: 0.86,
                 recover_at: 0.84,
                 free_at: 0.84,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::WingGust,
@@ -1138,7 +1168,7 @@ impl Weapon {
                 chain_at: 2.0,
                 recover_at: 1.9,
                 free_at: 1.9,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
             Attack {
                 clip: Clip::Dive,
@@ -1158,7 +1188,7 @@ impl Weapon {
                 chain_at: 2.9,
                 recover_at: 2.7,
                 free_at: 2.7,
-                ..Attack::PLAIN
+                ..Attack::BODY
             },
         ];
         Self {

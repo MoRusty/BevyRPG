@@ -284,6 +284,7 @@ pub(super) fn fly(
                     point: contact.point,
                     direction: sword.way,
                     weight: force.weight,
+                    swiftness: 1.0,
                 },
                 cut: None,
                 push: sword.way.xz().normalize_or_zero() * force.push,
